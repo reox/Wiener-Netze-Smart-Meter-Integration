@@ -5,6 +5,7 @@ from logic import (
     bucket_hourly,
     compute_hourly_cost,
     latest_daily_reading,
+    latest_meter_counter,
     latest_period_end,
     mask_zaehlpunkt,
     next_fetch_time,
@@ -27,6 +28,8 @@ class StubClient:
     def get_daily_values(self, zaehlpunkt, von, bis):
         self.calls.append((zaehlpunkt, von, bis))
         return self.payload
+
+    get_meter_readings = get_daily_values
 
 
 def test_returns_latest_messwert():
@@ -119,6 +122,28 @@ def test_compute_hourly_cost_skips_unpriced_and_respects_start_after():
     assert compute_hourly_cost(energy, prices, start_after=_utc(2026, 6, 18, 9)) == []
 
 
+def test_latest_meter_counter():
+    client = StubClient(
+        {
+            "zaehlwerke": [
+                {
+                    "messwerte": [
+                        {"messwert": 12345678, "zeitBis": "2026-06-18T22:00:00.000Z"},
+                        {"messwert": 12340000, "zeitBis": "2026-06-17T22:00:00.000Z"},
+                    ]
+                }
+            ]
+        }
+    )
+    counter = latest_meter_counter(client, "AT001", now=datetime(2026, 6, 19))
+    assert counter.kwh == 12345.678
+    assert counter.as_of == _utc(2026, 6, 18, 22)
+    assert client.calls == [("AT001", "2026-06-14", "2026-06-19")]
+
+    for empty in (None, {"zaehlwerke": []}, {"zaehlwerke": [{"messwerte": []}]}):
+        assert latest_meter_counter(StubClient(empty), "AT001") is None
+
+
 def test_mask_zaehlpunkt():
     assert mask_zaehlpunkt("AT0000000000000000000000000001234") == "***1234"
 
@@ -186,6 +211,7 @@ if __name__ == "__main__":
     test_parse_price_data_to_utc_hours()
     test_compute_hourly_cost_multiplies_and_accumulates()
     test_compute_hourly_cost_skips_unpriced_and_respects_start_after()
+    test_latest_meter_counter()
     test_mask_zaehlpunkt()
     test_latest_period_end()
     test_next_fetch_time_follows_daily_slots()

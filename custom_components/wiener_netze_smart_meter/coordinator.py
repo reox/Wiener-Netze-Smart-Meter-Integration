@@ -40,10 +40,12 @@ from .const import (
     RATE_LIMIT_SETUP_RETRY_SECONDS,
 )
 from .logic import (
+    MeterCounter,
     MeterReading,
     bucket_hourly,
     compute_hourly_cost,
     latest_daily_reading,
+    latest_meter_counter,
     latest_period_end,
     mask_zaehlpunkt,
     next_fetch_time,
@@ -66,6 +68,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
         self.last_fetch_attempt: datetime | None = None
         # Zaehlpunkt -> end of the newest measurement period received so far.
         self.last_datapoint: dict[str, datetime] = {}
+        # Zaehlpunkt -> latest known counter, kept when fetching it fails.
+        self.meter_counters: dict[str, MeterCounter] = {}
         # Zaehlpunkte known on the account, even ones with no reading yet.
         # Sensors are created from this (not self.data) so a listener always
         # registers; otherwise HA never schedules the periodic refresh after
@@ -134,7 +138,24 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
             reading = latest_daily_reading(self.client, zaehlpunkt)
             if reading:
                 readings[zaehlpunkt] = reading
+            self._fetch_meter_counter(zaehlpunkt)
         return readings
+
+    def _fetch_meter_counter(self, zaehlpunkt: str) -> None:
+        try:
+            counter = latest_meter_counter(self.client, zaehlpunkt)
+        except WNAPIRateLimitError:
+            raise
+        except WNAPIError as err:
+            # Not essential, so do not hold up the statistics.
+            _LOGGER.warning(
+                "Could not fetch the meter reading for %s: %s",
+                mask_zaehlpunkt(zaehlpunkt),
+                err,
+            )
+            return
+        if counter:
+            self.meter_counters[zaehlpunkt] = counter
 
     # --- statistics metadata helpers ---
 

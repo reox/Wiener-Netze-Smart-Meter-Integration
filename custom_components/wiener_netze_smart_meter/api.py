@@ -76,6 +76,12 @@ class WNAPIClient:
     ) -> dict | None:
         return self._get_messwerte("DAY", zaehlpunkt, datum_von, datum_bis)
 
+    def get_meter_readings(
+        self, zaehlpunkt: str, datum_von: str, datum_bis: str
+    ) -> dict | None:
+        """Counter of the meter, one per day, as of the end of each period."""
+        return self._get_messwerte("METER_READ", zaehlpunkt, datum_von, datum_bis)
+
     def get_quarter_hour_values(
         self,
         zaehlpunkt: str,

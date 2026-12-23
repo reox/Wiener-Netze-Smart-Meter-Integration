@@ -8,6 +8,7 @@ from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import WNSmartMeterCoordinator
@@ -20,7 +21,12 @@ async def async_setup_entry(
     async_add_entities(
         sensor(coordinator, zaehlpunkt)
         for zaehlpunkt in coordinator.known_zaehlpunkte
-        for sensor in (DailyEnergySensor, LastFetchAttemptSensor, LastDatapointSensor)
+        for sensor in (
+            DailyEnergySensor,
+            MeterReadingSensor,
+            LastFetchAttemptSensor,
+            LastDatapointSensor,
+        )
     )
 
 
@@ -59,6 +65,26 @@ class DailyEnergySensor(SmartMeterSensor):
     def extra_state_attributes(self) -> dict[str, str]:
         reading = self.coordinator.data.get(self._zaehlpunkt)
         return {"reading_date": reading.reading_date} if reading else {}
+
+
+class MeterReadingSensor(SmartMeterSensor):
+    # No state_class for the same reason as above: HA would book a whole day's
+    # consumption at the time of the fetch.
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 3
+    _attr_name = "Meter reading"
+    _unique_id_suffix = "meter_reading"
+
+    @property
+    def native_value(self) -> float | None:
+        counter = self.coordinator.meter_counters.get(self._zaehlpunkt)
+        return counter.kwh if counter else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, datetime]:
+        counter = self.coordinator.meter_counters.get(self._zaehlpunkt)
+        return {"reading_time": dt_util.as_local(counter.as_of)} if counter else {}
 
 
 class FetchStatusSensor(SmartMeterSensor):

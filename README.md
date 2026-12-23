@@ -60,6 +60,10 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 - A **Latest daily energy** sensor per meter (`zaehlpunkt`) holding the most
   recent available daily consumption value (kWh). This is informational — see
   the `reading_date` attribute for the day it belongs to.
+- A **Meter reading** sensor per meter with the counter of the meter (kWh). This
+  is not a live value: it is the state at midnight given in the `reading_time`
+  attribute. It is not offered on the Energy dashboard, which would count a
+  whole day's consumption at the time of the fetch.
 - Two diagnostic timestamp sensors per meter, which stay available while
   fetching fails:
   - **Last fetch attempt**: when the integration last started a regular fetch,
@@ -137,8 +141,8 @@ while.
 - The integration's log messages only contain the last four digits of the meter
   number (`zaehlpunkt`). Statistic IDs, unique IDs and debug logs of other
   components can still contain all of it, so check before posting them.
-- The official API publishes measurements with a **1–2 day delay**, so the most
-  recent values always lag by a day or two.
+- The official API has no live values. The data of a day is usually published 2-3
+  hours after the following midnight, but it can take longer.
 - Home Assistant long-term statistics are bucketed **hourly**, so sub-hour
   (15-minute) resolution is not preserved on the Energy dashboard.
 - Cost backfill only reaches as far back as your price integration retained its

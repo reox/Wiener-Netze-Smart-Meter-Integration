@@ -82,6 +82,16 @@ def test_logs_in_once_and_reuses_token():
     assert kwargs["headers"]["x-Gateway-APIKey"] == "synthetic-key"
 
 
+def test_meter_readings_request():
+    client = _logged_in_client(_response(200, {"n": 1}))
+    assert client.get_meter_readings(ZAEHLPUNKT, "2026-01-01", "2026-01-05") == {"n": 1}
+    assert client._session.requests[0][2]["params"] == {
+        "wertetyp": "METER_READ",
+        "datumVon": "2026-01-01",
+        "datumBis": "2026-01-05",
+    }
+
+
 def test_rejected_login_is_not_retried():
     for status in (400, 401, 403):
         client = _client(_response(status))

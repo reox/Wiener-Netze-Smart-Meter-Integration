@@ -19,6 +19,12 @@ class MeterReading:
     period_end: datetime
 
 
+@dataclass
+class MeterCounter:
+    kwh: float
+    as_of: datetime
+
+
 def mask_zaehlpunkt(zaehlpunkt: str) -> str:
     """Shorten a Zaehlpunkt for log messages, which users post publicly."""
     return f"***{zaehlpunkt[-4:]}"
@@ -76,6 +82,23 @@ def latest_daily_reading(client, zaehlpunkt: str, *, now: datetime | None = None
         daily_kwh=latest["messwert"] / 1000,
         reading_date=latest["zeitBis"][:10],
         period_end=parse_api_time(latest["zeitBis"]),
+    )
+
+
+def latest_meter_counter(
+    client, zaehlpunkt: str, *, now: datetime | None = None
+) -> MeterCounter | None:
+    now = now or datetime.now()
+    von = (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    bis = now.strftime("%Y-%m-%d")
+    data = client.get_meter_readings(zaehlpunkt, von, bis) or {}
+    messwerte = (data.get("zaehlwerke") or [{}])[0].get("messwerte") or []
+    if not messwerte:
+        return None
+
+    latest = max(messwerte, key=lambda m: parse_api_time(m["zeitBis"]))
+    return MeterCounter(
+        kwh=latest["messwert"] / 1000, as_of=parse_api_time(latest["zeitBis"])
     )
 
 
