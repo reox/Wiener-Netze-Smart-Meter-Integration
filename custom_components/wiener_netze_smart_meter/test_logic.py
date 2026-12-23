@@ -6,6 +6,7 @@ from logic import (
     compute_hourly_cost,
     latest_daily_reading,
     latest_period_end,
+    mask_zaehlpunkt,
     next_fetch_time,
     parse_price_data,
 )
@@ -118,6 +119,10 @@ def test_compute_hourly_cost_skips_unpriced_and_respects_start_after():
     assert compute_hourly_cost(energy, prices, start_after=_utc(2026, 6, 18, 9)) == []
 
 
+def test_mask_zaehlpunkt():
+    assert mask_zaehlpunkt("AT0000000000000000000000000001234") == "***1234"
+
+
 def test_latest_period_end():
     messwerte = [
         {"messwert": 1, "zeitBis": "2026-06-18T22:00:00.000Z"},
@@ -181,6 +186,7 @@ if __name__ == "__main__":
     test_parse_price_data_to_utc_hours()
     test_compute_hourly_cost_multiplies_and_accumulates()
     test_compute_hourly_cost_skips_unpriced_and_respects_start_after()
+    test_mask_zaehlpunkt()
     test_latest_period_end()
     test_next_fetch_time_follows_daily_slots()
     test_next_fetch_time_carries_slots_past_midnight()

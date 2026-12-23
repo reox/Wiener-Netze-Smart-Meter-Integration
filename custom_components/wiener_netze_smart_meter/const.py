@@ -8,6 +8,10 @@ CONF_API_KEY = "api_key"
 # Spot "total price" sensor). When set, hourly cost statistics are computed.
 CONF_PRICE_ENTITY = "price_entity_id"
 
+# Home Assistant retries a failed setup within minutes. Wait this long instead
+# when the API has rate limited us.
+RATE_LIMIT_SETUP_RETRY_SECONDS = 3600
+
 # Currency of the price entity / cost statistics.
 COST_CURRENCY = "EUR"
 

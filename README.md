@@ -4,10 +4,9 @@ A [HACS](https://hacs.xyz/) custom integration that brings your **Wiener Netze**
 smart meter data into Home Assistant using the **official** Wiener Netze Smart
 Meter API.
 
-It is a thin Home Assistant layer on top of
-[tschoerk's `wiener-netze-smart-meter-api`](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API)
-package (installed automatically from PyPI), which talks to the official
-endpoint instead of recreating the web login — so it does not break on
+It bundles an API client based on
+[tschoerk's `wiener-netze-smart-meter-api`](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API),
+which talks to the official endpoint instead of recreating the web login — so it does not break on
 captchas, rate limiting, or website changes.
 
 ## Table of Contents
@@ -131,6 +130,13 @@ while.
 
 ## Notes & limitations
 
+- To avoid getting blocked, only connection problems and server errors are
+  retried, at most twice per request. If your credentials are rejected while the
+  integration loads, it stays stopped until you reload it. When rate limited, it
+  waits for the next scheduled fetch.
+- The integration's log messages only contain the last four digits of the meter
+  number (`zaehlpunkt`). Statistic IDs, unique IDs and debug logs of other
+  components can still contain all of it, so check before posting them.
 - The official API publishes measurements with a **1–2 day delay**, so the most
   recent values always lag by a day or two.
 - Home Assistant long-term statistics are bucketed **hourly**, so sub-hour
@@ -140,6 +146,6 @@ while.
 
 ## Credits & License
 
-- API wrapper and credential instructions by
+- Original API client and credential instructions by
   [tschoerk](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API).
 - Distributed under the [MIT](https://spdx.org/licenses/MIT.html) license.

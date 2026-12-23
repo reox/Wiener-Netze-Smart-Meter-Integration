@@ -18,11 +18,17 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import WNAPIAuthenticationError, WNAPIClient
+from .api import (
+    WNAPIAuthenticationError,
+    WNAPIClient,
+    WNAPIError,
+    WNAPIRateLimitError,
+)
 from .const import (
     BACKFILL_DAYS,
     CONF_FIRST_FETCH_TIME,
@@ -31,6 +37,7 @@ from .const import (
     COST_CURRENCY,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    RATE_LIMIT_SETUP_RETRY_SECONDS,
 )
 from .logic import (
     MeterReading,
@@ -38,6 +45,7 @@ from .logic import (
     compute_hourly_cost,
     latest_daily_reading,
     latest_period_end,
+    mask_zaehlpunkt,
     next_fetch_time,
     parse_price_data,
     quarter_hour_messwerte,
@@ -90,16 +98,22 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
         self.async_update_listeners()
         try:
             return await self._async_fetch_and_import()
+        except WNAPIAuthenticationError as err:
+            # During setup, this stops HA from retrying rejected credentials.
+            # Later on, the next scheduled fetch tries again.
+            raise ConfigEntryError(str(err)) from err
+        except WNAPIError as err:
+            failure = UpdateFailed(str(err))
+            if isinstance(err, WNAPIRateLimitError) and self.data is None:
+                # Set as an attribute since older HA versions do not know it.
+                failure.retry_after = RATE_LIMIT_SETUP_RETRY_SECONDS
+            raise failure from err
         finally:
             # HA schedules the next refresh right after this returns or raises.
             self._update_schedule()
 
     async def _async_fetch_and_import(self) -> dict[str, MeterReading]:
-        try:
-            readings = await self.hass.async_add_executor_job(self._fetch)
-        except WNAPIAuthenticationError as err:
-            raise UpdateFailed(f"Authentication failed: {err}") from err
-
+        readings = await self.hass.async_add_executor_job(self._fetch)
         for zaehlpunkt, reading in readings.items():
             self._record_datapoint(zaehlpunkt, reading.period_end)
             await self._import_hourly_statistics(zaehlpunkt)
@@ -208,7 +222,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
             )
             _LOGGER.debug(
                 "cost(update) %s: energy_hours=%d price_hours=%d rows=%d entity=%s",
-                zaehlpunkt,
+                mask_zaehlpunkt(zaehlpunkt),
                 len(energy_buckets),
                 len(price_map),
                 len(rows),
@@ -217,8 +231,11 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
             if rows:
                 stats = [StatisticData(start=h, state=c, sum=s) for h, c, s in rows]
                 async_add_external_statistics(self.hass, metadata, stats)
+        except WNAPIRateLimitError:
+            # Do not carry on with the next meter.
+            raise
         except Exception:  # noqa: BLE001
-            _LOGGER.exception("Cost import failed for %s", zaehlpunkt)
+            _LOGGER.exception("Cost import failed for %s", mask_zaehlpunkt(zaehlpunkt))
 
     # --- full history (on-demand service) ---
 
@@ -226,7 +243,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
         """Re-import the full available history (API default ~3 years) from
         scratch, overwriting existing statistics with a clean cumulative sum."""
         for zaehlpunkt in list(self.data):
-            _LOGGER.info("Importing full history for %s", zaehlpunkt)
+            _LOGGER.info("Importing full history for %s", mask_zaehlpunkt(zaehlpunkt))
             messwerte = await self.hass.async_add_executor_job(
                 partial(
                     quarter_hour_messwerte,
@@ -259,7 +276,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
                     rows = compute_hourly_cost(buckets, price_map, starting_total=0.0)
                     _LOGGER.debug(
                         "cost(full) %s: energy_hours=%d price_hours=%d rows=%d entity=%s",
-                        zaehlpunkt,
+                        mask_zaehlpunkt(zaehlpunkt),
                         len(buckets),
                         len(price_map),
                         len(rows),
@@ -273,8 +290,13 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
                             self.hass, self._cost_metadata(zaehlpunkt), stats
                         )
                 except Exception:  # noqa: BLE001
-                    _LOGGER.exception("Full-history cost import failed for %s", zaehlpunkt)
-            _LOGGER.info("Full history import done for %s", zaehlpunkt)
+                    _LOGGER.exception(
+                        "Full-history cost import failed for %s",
+                        mask_zaehlpunkt(zaehlpunkt),
+                    )
+            _LOGGER.info(
+                "Full history import done for %s", mask_zaehlpunkt(zaehlpunkt)
+            )
 
     # --- price lookup ---
 

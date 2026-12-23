@@ -19,6 +19,11 @@ class MeterReading:
     period_end: datetime
 
 
+def mask_zaehlpunkt(zaehlpunkt: str) -> str:
+    """Shorten a Zaehlpunkt for log messages, which users post publicly."""
+    return f"***{zaehlpunkt[-4:]}"
+
+
 def parse_api_time(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
         tzinfo=timezone.utc
