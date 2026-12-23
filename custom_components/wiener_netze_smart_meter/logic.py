@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 LOOKBACK_DAYS = 5
+
+# Slots closer than this are skipped: Home Assistant's timer can fire up to a
+# second early, which would otherwise fetch twice for the same slot.
+MIN_FETCH_GAP = timedelta(minutes=1)
 
 
 @dataclass
@@ -12,6 +16,41 @@ class MeterReading:
     zaehlpunkt: str
     daily_kwh: float
     reading_date: str
+    period_end: datetime
+
+
+def parse_api_time(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+        tzinfo=timezone.utc
+    )
+
+
+def latest_period_end(messwerte: list[dict]) -> datetime | None:
+    """End (UTC) of the most recent measurement period."""
+    return max((parse_api_time(m["zeitBis"]) for m in messwerte), default=None)
+
+
+def next_fetch_time(now: datetime, first: time, interval_hours: int) -> datetime:
+    """Next slot (UTC) of a daily schedule starting at local time `first`.
+
+    `now` must be aware, in the local time zone. Slots are first, first +
+    interval, ... for 24 hours, then the schedule restarts at `first`, so the
+    first fetch stays at the same wall-clock time even across DST changes and
+    for intervals that do not divide 24.
+    """
+    earliest = now.astimezone(timezone.utc) + MIN_FETCH_GAP
+    # Wall-clock arithmetic; the zone is only applied to the finished slot.
+    slots = (
+        (
+            datetime.combine(now.date() + timedelta(days=day), first)
+            + timedelta(hours=hours)
+        )
+        .replace(tzinfo=now.tzinfo)
+        .astimezone(timezone.utc)
+        for day in (-1, 0, 1)
+        for hours in range(0, 24, interval_hours)
+    )
+    return min(slot for slot in slots if slot > earliest)
 
 
 def latest_daily_reading(client, zaehlpunkt: str, *, now: datetime | None = None) -> MeterReading | None:
@@ -31,6 +70,7 @@ def latest_daily_reading(client, zaehlpunkt: str, *, now: datetime | None = None
         zaehlpunkt=zaehlpunkt,
         daily_kwh=latest["messwert"] / 1000,
         reading_date=latest["zeitBis"][:10],
+        period_end=parse_api_time(latest["zeitBis"]),
     )
 
 
@@ -54,9 +94,7 @@ def bucket_hourly(messwerte: list[dict]) -> list[tuple[datetime, float]]:
     """Sum quarter-hour kWh values into (hour_start_utc, kWh) buckets, sorted by time."""
     buckets: dict[datetime, float] = defaultdict(float)
     for m in messwerte:
-        start = datetime.strptime(m["zeitVon"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(
-            tzinfo=timezone.utc
-        )
+        start = parse_api_time(m["zeitVon"])
         hour = start.replace(minute=0, second=0, microsecond=0)
         buckets[hour] += m["messwert"] / 1000
     return sorted(buckets.items())

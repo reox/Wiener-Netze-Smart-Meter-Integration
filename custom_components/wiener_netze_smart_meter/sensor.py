@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -16,12 +18,28 @@ async def async_setup_entry(
 ) -> None:
     coordinator: WNSmartMeterCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
-        DailyEnergySensor(coordinator, zaehlpunkt)
+        sensor(coordinator, zaehlpunkt)
         for zaehlpunkt in coordinator.known_zaehlpunkte
+        for sensor in (DailyEnergySensor, LastFetchAttemptSensor, LastDatapointSensor)
     )
 
 
-class DailyEnergySensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity):
+class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity):
+    _attr_has_entity_name = True
+    _unique_id_suffix: str
+
+    def __init__(self, coordinator: WNSmartMeterCoordinator, zaehlpunkt: str) -> None:
+        super().__init__(coordinator)
+        self._zaehlpunkt = zaehlpunkt
+        self._attr_unique_id = f"{zaehlpunkt}_{self._unique_id_suffix}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, zaehlpunkt)},
+            name=f"Smart meter {zaehlpunkt[-6:]}",
+            manufacturer="Wiener Netze",
+        )
+
+
+class DailyEnergySensor(SmartMeterSensor):
     # Informational only: no state_class, so HA does not generate long-term
     # statistics from it and it is not offered on the Energy dashboard. The
     # time-accurate source is the hourly external statistics in the coordinator.
@@ -29,18 +47,8 @@ class DailyEnergySensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity
     # attribute for the day it actually belongs to.
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-    _attr_has_entity_name = True
     _attr_name = "Latest daily energy"
-
-    def __init__(self, coordinator: WNSmartMeterCoordinator, zaehlpunkt: str) -> None:
-        super().__init__(coordinator)
-        self._zaehlpunkt = zaehlpunkt
-        self._attr_unique_id = f"{zaehlpunkt}_daily_energy"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, zaehlpunkt)},
-            name=f"Smart meter {zaehlpunkt[-6:]}",
-            manufacturer="Wiener Netze",
-        )
+    _unique_id_suffix = "daily_energy"
 
     @property
     def native_value(self) -> float | None:
@@ -51,3 +59,31 @@ class DailyEnergySensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity
     def extra_state_attributes(self) -> dict[str, str]:
         reading = self.coordinator.data.get(self._zaehlpunkt)
         return {"reading_date": reading.reading_date} if reading else {}
+
+
+class FetchStatusSensor(SmartMeterSensor):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        # Most useful while fetching fails, so do not follow the coordinator.
+        return True
+
+
+class LastFetchAttemptSensor(FetchStatusSensor):
+    _attr_name = "Last fetch attempt"
+    _unique_id_suffix = "last_fetch_attempt"
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_fetch_attempt
+
+
+class LastDatapointSensor(FetchStatusSensor):
+    _attr_name = "Last datapoint"
+    _unique_id_suffix = "last_datapoint"
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_datapoint.get(self._zaehlpunkt)

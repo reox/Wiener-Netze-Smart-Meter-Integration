@@ -11,7 +11,13 @@ CONF_PRICE_ENTITY = "price_entity_id"
 # Currency of the price entity / cost statistics.
 COST_CURRENCY = "EUR"
 
-UPDATE_INTERVAL_HOURS = 12
+# Hours between fetches, and the optional local time of day ("HH:MM:SS") of the
+# first one. Without a first time, the interval counts from the last fetch.
+CONF_UPDATE_INTERVAL = "update_interval_hours"
+CONF_FIRST_FETCH_TIME = "first_fetch_time"
+DEFAULT_UPDATE_INTERVAL_HOURS = 12
+MIN_UPDATE_INTERVAL_HOURS = 1
+MAX_UPDATE_INTERVAL_HOURS = 24
 
 # Days of quarter-hour history to pull on first run (no statistics yet).
 # Raise for more historical backfill on the Energy dashboard.

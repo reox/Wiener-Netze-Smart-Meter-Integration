@@ -18,6 +18,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from wiener_netze_smart_meter_api import WNAPIClient
@@ -25,16 +26,20 @@ from wiener_netze_smart_meter_api.exceptions import WNAPIAuthenticationError
 
 from .const import (
     BACKFILL_DAYS,
+    CONF_FIRST_FETCH_TIME,
     CONF_PRICE_ENTITY,
+    CONF_UPDATE_INTERVAL,
     COST_CURRENCY,
+    DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
-    UPDATE_INTERVAL_HOURS,
 )
 from .logic import (
     MeterReading,
     bucket_hourly,
     compute_hourly_cost,
     latest_daily_reading,
+    latest_period_end,
+    next_fetch_time,
     parse_price_data,
     quarter_hour_messwerte,
 )
@@ -48,23 +53,56 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(hours=UPDATE_INTERVAL_HOURS),
         )
         self.client = client
         self.entry = entry
+        self.last_fetch_attempt: datetime | None = None
+        # Zaehlpunkt -> end of the newest measurement period received so far.
+        self.last_datapoint: dict[str, datetime] = {}
         # Zaehlpunkte known on the account, even ones with no reading yet.
         # Sensors are created from this (not self.data) so a listener always
         # registers; otherwise HA never schedules the periodic refresh after
         # a fetch that finds no reading yet (e.g. a brand new meter).
         self.known_zaehlpunkte: set[str] = set()
+        self._update_schedule()
+
+    def _update_schedule(self) -> None:
+        """Set the delay HA waits before the next refresh."""
+        # The number selector stores floats.
+        hours = int(
+            self.entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_HOURS)
+        )
+        first = dt_util.parse_time(self.entry.options.get(CONF_FIRST_FETCH_TIME) or "")
+        if first is None:
+            self.update_interval = timedelta(hours=hours)
+            return
+        now = dt_util.now()
+        self.update_interval = next_fetch_time(now, first, hours) - now
+
+    def _record_datapoint(self, zaehlpunkt: str, end: datetime | None) -> None:
+        previous = self.last_datapoint.get(zaehlpunkt)
+        if end is not None and (previous is None or end > previous):
+            self.last_datapoint[zaehlpunkt] = end
 
     async def _async_update_data(self) -> dict[str, MeterReading]:
+        self.last_fetch_attempt = dt_util.utcnow()
+        # HA does not notify listeners about repeated failures, so publish the
+        # attempt now rather than relying on the outcome.
+        self.async_update_listeners()
+        try:
+            return await self._async_fetch_and_import()
+        finally:
+            # HA schedules the next refresh right after this returns or raises.
+            self._update_schedule()
+
+    async def _async_fetch_and_import(self) -> dict[str, MeterReading]:
         try:
             readings = await self.hass.async_add_executor_job(self._fetch)
         except WNAPIAuthenticationError as err:
             raise UpdateFailed(f"Authentication failed: {err}") from err
 
-        for zaehlpunkt in readings:
+        for zaehlpunkt, reading in readings.items():
+            self._record_datapoint(zaehlpunkt, reading.period_end)
             await self._import_hourly_statistics(zaehlpunkt)
             await self._import_cost_statistics(zaehlpunkt)
         return readings
@@ -132,6 +170,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[dict[str, MeterReading]]):
         messwerte = await self.hass.async_add_executor_job(
             quarter_hour_messwerte, self.client, zaehlpunkt, von, bis
         )
+        self._record_datapoint(zaehlpunkt, latest_period_end(messwerte))
 
         statistics: list[StatisticData] = []
         for start, kwh in bucket_hourly(messwerte):

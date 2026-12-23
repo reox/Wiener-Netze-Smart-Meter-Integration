@@ -13,6 +13,10 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    TimeSelector,
 )
 from wiener_netze_smart_meter_api import WNAPIClient
 from wiener_netze_smart_meter_api.exceptions import WNAPIAuthenticationError
@@ -21,8 +25,13 @@ from .const import (
     CONF_API_KEY,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
+    CONF_FIRST_FETCH_TIME,
     CONF_PRICE_ENTITY,
+    CONF_UPDATE_INTERVAL,
+    DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    MAX_UPDATE_INTERVAL_HOURS,
+    MIN_UPDATE_INTERVAL_HOURS,
 )
 
 STEP_USER_SCHEMA = vol.Schema(
@@ -81,16 +90,34 @@ class WNSmartMeterOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         if user_input is not None:
-            # An empty selection disables cost tracking again.
+            # Emptied optional fields fall back to their "not set" behaviour.
             cleaned = {k: v for k, v in user_input.items() if v}
             return self.async_create_entry(title="", data=cleaned)
 
-        current = self.config_entry.options.get(CONF_PRICE_ENTITY, "")
+        options = self.config_entry.options
         schema = vol.Schema(
             {
+                vol.Required(
+                    CONF_UPDATE_INTERVAL,
+                    default=options.get(
+                        CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_HOURS
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_UPDATE_INTERVAL_HOURS,
+                        max=MAX_UPDATE_INTERVAL_HOURS,
+                        step=1,
+                        unit_of_measurement="h",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_FIRST_FETCH_TIME,
+                    description={"suggested_value": options.get(CONF_FIRST_FETCH_TIME)},
+                ): TimeSelector(),
                 vol.Optional(
                     CONF_PRICE_ENTITY,
-                    description={"suggested_value": current} if current else {},
+                    description={"suggested_value": options.get(CONF_PRICE_ENTITY)},
                 ): EntitySelector(EntitySelectorConfig(domain="sensor")),
             }
         )

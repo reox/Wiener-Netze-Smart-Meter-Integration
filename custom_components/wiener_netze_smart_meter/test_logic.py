@@ -1,11 +1,17 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from zoneinfo import ZoneInfo
 
 from logic import (
     bucket_hourly,
     compute_hourly_cost,
     latest_daily_reading,
+    latest_period_end,
+    next_fetch_time,
     parse_price_data,
 )
+
+
+VIENNA = ZoneInfo("Europe/Vienna")
 
 
 def _utc(y, m, d, h):
@@ -38,6 +44,7 @@ def test_returns_latest_messwert():
     reading = latest_daily_reading(client, "AT001", now=datetime(2026, 6, 19))
     assert reading.daily_kwh == 0.2
     assert reading.reading_date == "2026-06-18"
+    assert reading.period_end == _utc(2026, 6, 18, 22)
     assert reading.zaehlpunkt == "AT001"
 
 
@@ -111,6 +118,60 @@ def test_compute_hourly_cost_skips_unpriced_and_respects_start_after():
     assert compute_hourly_cost(energy, prices, start_after=_utc(2026, 6, 18, 9)) == []
 
 
+def test_latest_period_end():
+    messwerte = [
+        {"messwert": 1, "zeitBis": "2026-06-18T22:00:00.000Z"},
+        {"messwert": 1, "zeitBis": "2026-06-18T21:45:00.000Z"},
+    ]
+    assert latest_period_end(messwerte) == _utc(2026, 6, 18, 22)
+    assert latest_period_end([]) is None
+
+
+def _next_local(now, first, interval):
+    slot = next_fetch_time(now.replace(tzinfo=VIENNA), first, interval)
+    return slot.astimezone(VIENNA).replace(tzinfo=None)
+
+
+def test_next_fetch_time_follows_daily_slots():
+    first = time(2, 30)
+    day = datetime(2026, 1, 15)
+    # Before the first slot of the day, yesterday's schedule still applies.
+    assert _next_local(day.replace(hour=1), first, 6) == day.replace(hour=2, minute=30)
+    assert _next_local(day.replace(hour=3), first, 6) == day.replace(hour=8, minute=30)
+    # After the last slot, continue with the first one of the next day.
+    assert _next_local(day.replace(hour=21), first, 6) == datetime(2026, 1, 16, 2, 30)
+    assert _next_local(day.replace(hour=3), first, 24) == datetime(2026, 1, 16, 2, 30)
+
+
+def test_next_fetch_time_carries_slots_past_midnight():
+    assert _next_local(datetime(2026, 1, 15, 1), time(20), 6) == datetime(2026, 1, 15, 2)
+
+
+def test_next_fetch_time_restarts_daily_for_uneven_intervals():
+    # 02:30, 12:30, 22:30, then 02:30 again rather than 08:30.
+    now = datetime(2026, 1, 15, 23)
+    assert _next_local(now, time(2, 30), 10) == datetime(2026, 1, 16, 2, 30)
+
+
+def test_next_fetch_time_skips_slot_when_timer_fires_early():
+    now = datetime(2026, 1, 15, 2, 29, 59)
+    assert _next_local(now, time(2, 30), 24) == datetime(2026, 1, 16, 2, 30)
+
+
+def test_next_fetch_time_across_dst():
+    first = time(3, 30)
+    # Clocks go forward on 2026-03-29 and back on 2026-10-25.
+    for now in (datetime(2026, 3, 28, 4), datetime(2026, 10, 24, 4)):
+        expected = now.replace(day=now.day + 1, hour=3, minute=30)
+        assert _next_local(now, first, 24) == expected
+    # 02:30 does not exist on 2026-03-29: fetch once, at 03:30.
+    now = datetime(2026, 3, 28, 4)
+    assert _next_local(now, time(2, 30), 24) == datetime(2026, 3, 29, 3, 30)
+    # 02:30 happens twice on 2026-10-25: fetch at the first one only.
+    after_first = datetime(2026, 10, 25, 2, 31)
+    assert _next_local(after_first, time(2, 30), 24) == datetime(2026, 10, 26, 2, 30)
+
+
 if __name__ == "__main__":
     test_returns_latest_messwert()
     test_returns_none_when_no_data()
@@ -120,4 +181,10 @@ if __name__ == "__main__":
     test_parse_price_data_to_utc_hours()
     test_compute_hourly_cost_multiplies_and_accumulates()
     test_compute_hourly_cost_skips_unpriced_and_respects_start_after()
+    test_latest_period_end()
+    test_next_fetch_time_follows_daily_slots()
+    test_next_fetch_time_carries_slots_past_midnight()
+    test_next_fetch_time_restarts_daily_for_uneven_intervals()
+    test_next_fetch_time_skips_slot_when_timer_fires_early()
+    test_next_fetch_time_across_dst()
     print("ok")

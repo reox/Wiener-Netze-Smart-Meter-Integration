@@ -16,6 +16,7 @@ captchas, rate limiting, or website changes.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [What you get](#what-you-get)
+- [Fetch schedule](#fetch-schedule)
 - [Cost tracking (dynamic tariff)](#cost-tracking-dynamic-tariff)
 - [Services](#services)
 - [Notes & limitations](#notes--limitations)
@@ -58,8 +59,14 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 ## What you get
 
 - A **Latest daily energy** sensor per meter (`zaehlpunkt`) holding the most
-  recent available daily consumption value (Wh). This is informational — see
+  recent available daily consumption value (kWh). This is informational — see
   the `reading_date` attribute for the day it belongs to.
+- Two diagnostic timestamp sensors per meter, which stay available while
+  fetching fails:
+  - **Last fetch attempt**: when the integration last started a regular fetch,
+    whether or not it succeeded.
+  - **Last datapoint**: end of the newest measurement received, i.e. how far
+    your data reaches.
 - **Hourly energy long-term statistics** per meter for the **Energy dashboard**.
   Quarter-hour API data is summed into hourly buckets and imported with correct
   historical timestamps. On first run the last `BACKFILL_DAYS` (default 30, see
@@ -69,6 +76,23 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 Add the hourly statistic on the Energy dashboard under
 **Settings → Dashboards → Energy → Add consumption**, picking
 `wiener_netze_smart_meter:<meter>_hourly_energy`.
+
+## Fetch schedule
+
+Open the integration's **Configure** dialog to set:
+
+- **Fetch interval**: 1 to 24 hours, default 12.
+- **First fetch of the day** (optional): local time at which the daily schedule
+  starts. New data usually appears 2-3 hours after midnight. Leave it empty to
+  count the interval from the last fetch.
+
+For example, a first fetch at 02:40 with an interval of 6 hours fetches at
+02:40, 08:40, 14:40 and 20:40. The schedule restarts at the first fetch time
+every day, so with an interval that does not divide 24 the last gap is shorter.
+
+The integration also fetches once whenever it is loaded, i.e. after a Home
+Assistant restart and after saving the options. Each fetch makes several API
+requests, so prefer a long interval; the data only changes about once a day.
 
 ## Cost tracking (dynamic tariff)
 
@@ -101,7 +125,7 @@ hours you imported.
 
 Fetches the full available measurement history (the API default is about the
 last 3 years) for all meters and rebuilds the hourly energy (and cost)
-statistics from scratch. Run it once to seed history; the regular 12-hour
+statistics from scratch. Run it once to seed history; the regular
 updates keep it current afterwards. It makes many API requests and can take a
 while.
 
