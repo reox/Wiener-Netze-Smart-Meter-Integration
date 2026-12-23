@@ -18,9 +18,8 @@ from homeassistant.helpers.selector import (
     NumberSelectorMode,
     TimeSelector,
 )
-from wiener_netze_smart_meter_api import WNAPIClient
-from wiener_netze_smart_meter_api.exceptions import WNAPIAuthenticationError
 
+from .api import WNAPIAuthenticationError, WNAPIClient
 from .const import (
     CONF_API_KEY,
     CONF_CLIENT_ID,

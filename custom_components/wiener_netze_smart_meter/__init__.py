@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from wiener_netze_smart_meter_api import WNAPIClient
 
+from .api import WNAPIClient
 from .const import CONF_API_KEY, CONF_CLIENT_ID, CONF_CLIENT_SECRET, DOMAIN
 from .coordinator import WNSmartMeterCoordinator
 

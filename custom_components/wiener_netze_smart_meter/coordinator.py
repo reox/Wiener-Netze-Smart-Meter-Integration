@@ -21,9 +21,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from wiener_netze_smart_meter_api import WNAPIClient
-from wiener_netze_smart_meter_api.exceptions import WNAPIAuthenticationError
 
+from .api import WNAPIAuthenticationError, WNAPIClient
 from .const import (
     BACKFILL_DAYS,
     CONF_FIRST_FETCH_TIME,
