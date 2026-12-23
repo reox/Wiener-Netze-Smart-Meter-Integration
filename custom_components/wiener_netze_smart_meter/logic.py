@@ -4,8 +4,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from enum import StrEnum
+from itertools import pairwise
 
 LOOKBACK_DAYS = 5
+
+# Values closer than this (kWh or currency) are considered equal.
+VALUE_TOLERANCE = 1e-6
+
+# Quarter-hour values are whole Wh, so a day's sum can be off by up to 48 Wh.
+DAY_TOLERANCE_WH = 100
 
 # Slots closer than this are skipped: Home Assistant's timer can fire up to a
 # second early, which would otherwise fetch twice for the same slot.
@@ -104,15 +111,19 @@ def describe_registers(data: dict | None, wertetyp: str) -> list[dict]:
             "obis_code": zaehlwerk.get("obisCode"),
             "unit": zaehlwerk.get("einheit"),
             "values": len(zaehlwerk.get("messwerte") or []),
+            "estimated": sum(
+                messwert.get("qualitaet") == "EST"
+                for messwert in zaehlwerk.get("messwerte") or []
+            ),
             "used_as": REGISTERS[wertetyp].get(zaehlwerk.get("obisCode")),
         }
         for zaehlwerk in (data or {}).get("zaehlwerke") or []
     ]
 
 
-def lookback_dates(now: datetime) -> tuple[str, str]:
-    """Date range in which to look for the latest daily values."""
-    von = now - timedelta(days=LOOKBACK_DAYS)
+def lookback_dates(now: datetime, days: int = LOOKBACK_DAYS) -> tuple[str, str]:
+    """Date range of the last days, up to and including yesterday."""
+    von = now - timedelta(days=days)
     return von.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d")
 
 
@@ -156,30 +167,80 @@ def parse_price_data(data: list[dict]) -> dict[datetime, float]:
     return prices
 
 
-def compute_hourly_cost(
-    energy_buckets: list[tuple[datetime, float]],
-    price_map: dict[datetime, float],
-    *,
-    start_after: datetime | None = None,
-    starting_total: float = 0.0,
-) -> list[tuple[datetime, float, float]]:
-    """Return (hour_utc, hour_cost, cumulative_cost) for each priced energy hour.
+def hourly_cost(
+    energy: list[tuple[datetime, float]], price_map: dict[datetime, float]
+) -> list[tuple[datetime, float]]:
+    """(hour_utc, kWh) -> (hour_utc, cost), without hours that have no price."""
+    return [
+        (hour, kwh * price_map[hour])
+        for hour, kwh in energy
+        if price_map.get(hour) is not None
+    ]
 
-    energy_buckets are (hour_utc, kWh); price_map is {hour_utc: currency_per_kwh}.
-    Hours at or before start_after, or with no known price, are skipped.
+
+def merge_statistics(
+    stored: dict[datetime, tuple[float | None, float]],
+    values: list[tuple[datetime, float]],
+    previous_sum: float = 0.0,
+) -> tuple[list[tuple[datetime, float | None, float]], set[datetime]]:
+    """Merge new hourly values into stored statistics.
+
+    stored maps each hour to (value, cumulative sum) and must contain all hours
+    from the first new value onwards. previous_sum is the sum before that, only
+    needed if nothing is stored.
+
+    Returns the rows (hour, value, sum) to write, and which hours before the end
+    of the stored statistics were corrected or filled in. Every row after a
+    correction has to be written, since its sum changes too. Stored hours
+    without a new value are kept, and so are manual adjustments of the sums.
     """
-    total = starting_total
-    out: list[tuple[datetime, float, float]] = []
-    for hour, kwh in energy_buckets:
-        if start_after is not None and hour <= start_after:
-            continue
-        price = price_map.get(hour)
-        if price is None:
-            # ponytail: no retro-fill of skipped hours; EPEX prices are known
-            # day-ahead so a priced hour is essentially always available by the
-            # time the (1-2 day lagged) energy arrives.
-            continue
-        cost = kwh * price
-        total += cost
-        out.append((hour, cost, total))
-    return out
+    new = dict(values)
+    total = previous_sum
+    if stored:
+        first_value, first_sum = stored[min(stored)]
+        total = first_sum - (first_value or 0.0)
+
+    rows: list[tuple[datetime, float | None, float]] = []
+    revised: set[datetime] = set()
+    offset = 0.0
+    for hour in sorted(stored.keys() | new.keys()):
+        value = new.get(hour)
+        if hour in stored:
+            old_value, old_sum = stored[hour]
+            if (
+                value is not None
+                and old_value is not None
+                and abs(value - old_value) > VALUE_TOLERANCE
+            ):
+                offset += value - old_value
+                revised.add(hour)
+            else:
+                value = old_value
+            total = old_sum + offset
+        else:
+            offset += value
+            total += value
+            if stored and hour < max(stored):
+                revised.add(hour)
+        if rows or revised or hour not in stored:
+            rows.append((hour, value, total))
+    return rows, revised
+
+
+def measured_only(messwerte: list[dict]) -> list[dict]:
+    """The values that were not estimated."""
+    return [m for m in messwerte if m.get("qualitaet") != "EST"]
+
+
+def mismatched_days(counters: list[dict], messwerte: list[dict]) -> list[datetime]:
+    """Starts of the days whose values do not add up to the meter readings."""
+    readings = sorted((parse_api_time(m["zeitBis"]), m["messwert"]) for m in counters)
+    values = [(parse_api_time(m["zeitVon"]), m["messwert"]) for m in messwerte]
+    return [
+        start
+        for (start, before), (end, after) in pairwise(readings)
+        # A lower reading means that the meter was replaced.
+        if after >= before
+        and abs(sum(wh for time, wh in values if start <= time < end) - after + before)
+        > DAY_TOLERANCE_WH
+    ]

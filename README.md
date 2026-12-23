@@ -17,6 +17,7 @@ captchas, rate limiting, or website changes.
 - [What you get](#what-you-get)
 - [Feed-in (experimental)](#feed-in-experimental)
 - [Fetch schedule](#fetch-schedule)
+- [Corrections and cross-check](#corrections-and-cross-check)
 - [Cost tracking (dynamic tariff)](#cost-tracking-dynamic-tariff)
 - [Services](#services)
 - [Notes & limitations](#notes--limitations)
@@ -125,6 +126,20 @@ every day, so with an interval that does not divide 24 the last gap is shorter.
 The integration also fetches once whenever it is loaded, i.e. after a Home
 Assistant restart and after saving the options. Each fetch makes several API
 requests, so prefer a long interval; the data only changes about once a day.
+
+## Corrections and cross-check
+
+Wiener Netze estimates values it did not receive from the meter, and may replace
+them later. Every fetch therefore compares the last 14 days (`RECHECK_DAYS` in
+`const.py`) with the stored statistics, corrects changed hours and fills gaps.
+Costs are only recalculated for corrected hours. For older corrections, run the
+[import service](#services).
+
+The hourly values of each day are also compared with the meter readings. If a day
+is off by more than 0.1 kWh and older than three days, a warning is logged once.
+Estimated meter readings are left out of this comparison.
+The diagnostics download shows how many days did not match and how many values are
+estimated.
 
 ## Cost tracking (dynamic tariff)
 

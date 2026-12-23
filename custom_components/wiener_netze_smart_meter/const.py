@@ -26,3 +26,11 @@ MAX_UPDATE_INTERVAL_HOURS = 24
 # Days of quarter-hour history to pull on first run (no statistics yet).
 # Raise for more historical backfill on the Energy dashboard.
 BACKFILL_DAYS = 30
+
+# Days to compare with the API again on every fetch, because estimated values
+# can be replaced and missing ones can arrive later. Costs no extra request.
+RECHECK_DAYS = 14
+
+# Do not warn about days that do not match the meter reading until they are this
+# old, as the data of the latest days may still be incomplete.
+MISMATCH_WARNING_DAYS = 3

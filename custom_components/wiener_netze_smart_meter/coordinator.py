@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -37,20 +38,25 @@ from .const import (
     COST_CURRENCY,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    MISMATCH_WARNING_DAYS,
     RATE_LIMIT_SETUP_RETRY_SECONDS,
+    RECHECK_DAYS,
 )
 from .logic import (
     Direction,
     MeterCounter,
     MeterReading,
     bucket_hourly,
-    compute_hourly_cost,
     describe_registers,
+    hourly_cost,
     latest_daily_reading,
     latest_meter_counter,
     latest_period_end,
     lookback_dates,
     mask_zaehlpunkt,
+    measured_only,
+    merge_statistics,
+    mismatched_days,
     next_fetch_time,
     parse_price_data,
     split_registers,
@@ -66,6 +72,13 @@ ENERGY_STATISTICS = {
 
 # Zaehlpunkt -> direction -> latest daily value
 type DailyReadings = dict[str, dict[Direction, MeterReading]]
+
+
+def _row_start(row: dict) -> datetime:
+    start = row["start"]
+    if isinstance(start, datetime):
+        return start
+    return datetime.fromtimestamp(start, tz=timezone.utc)
 
 
 class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
@@ -87,6 +100,13 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         # Zaehlpunkt -> anonymous description for the diagnostics download.
         self.meter_info: dict[str, dict] = {}
         self._reported_registers: set[tuple[str, str, str | None]] = set()
+        # Zaehlpunkt -> daily counters from the current fetch, to check against.
+        self._counter_values: dict[str, dict[Direction, list[dict]]] = {}
+        self._reported_days: set[tuple[str, Direction, datetime]] = set()
+        # Statistics are read, changed and written back: one task at a time.
+        self._statistics_lock = asyncio.Lock()
+        # IDs of statistics that the recorder may not have written yet.
+        self._queued_statistics: set[str] = set()
         # Zaehlpunkte known on the account, even ones with no reading yet.
         # Sensors are created from this (not self.data) so a listener always
         # registers; otherwise HA never schedules the periodic refresh after
@@ -186,9 +206,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         for zaehlpunkt, readings in data.items():
             for reading in readings.values():
                 self._record_datapoint(zaehlpunkt, reading.period_end)
-            await self._import_hourly_statistics(zaehlpunkt, list(readings))
-            if Direction.CONSUMPTION in readings:
-                await self._import_cost_statistics(zaehlpunkt)
+            await self._import_statistics(zaehlpunkt, list(readings))
         return data
 
     def _fetch(self) -> DailyReadings:
@@ -217,10 +235,12 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     direction: latest_daily_reading(messwerte)
                     for direction, messwerte in registers.items()
                 }
-            self._fetch_meter_counters(zaehlpunkt, von, bis)
+            self._fetch_meter_counters(zaehlpunkt)
         return result
 
-    def _fetch_meter_counters(self, zaehlpunkt: str, von: str, bis: str) -> None:
+    def _fetch_meter_counters(self, zaehlpunkt: str) -> None:
+        self._counter_values.pop(zaehlpunkt, None)
+        von, bis = lookback_dates(datetime.now(), RECHECK_DAYS)
         try:
             data = self.client.get_meter_readings(zaehlpunkt, von, bis)
         except WNAPIRateLimitError:
@@ -235,6 +255,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             return
         counters = self.meter_counters.setdefault(zaehlpunkt, {})
         registers = self._split_registers(zaehlpunkt, "METER_READ", data)
+        self._counter_values[zaehlpunkt] = registers
         for direction, messwerte in registers.items():
             counters[direction] = latest_meter_counter(messwerte)
 
@@ -271,87 +292,181 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         )
         if last.get(statistic_id):
             row = last[statistic_id][0]
-            return row["sum"], datetime.fromtimestamp(row["start"], tz=timezone.utc)
+            return row["sum"], _row_start(row)
         return 0.0, None
+
+    async def _merge_statistics(
+        self,
+        metadata: StatisticMetaData,
+        values: list[tuple[datetime, float]],
+        recalculated: set[datetime] | None = None,
+    ) -> set[datetime]:
+        """Add new hours and correct changed ones, returning the latter.
+
+        If recalculated is given, stored hours not in it are left alone.
+        """
+        if not values:
+            return set()
+        statistic_id = metadata["statistic_id"]
+        async with self._statistics_lock:
+            recorder = get_instance(self.hass)
+            if statistic_id in self._queued_statistics:
+                await recorder.async_block_till_done()
+                self._queued_statistics.discard(statistic_id)
+
+            result = await recorder.async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                values[0][0],
+                None,
+                {statistic_id},
+                "hour",
+                None,
+                {"state", "sum"},
+            )
+            stored = {
+                _row_start(row): (row.get("state"), row["sum"])
+                for row in result.get(statistic_id, [])
+                if row.get("sum") is not None
+            }
+            if recalculated is not None:
+                values = [
+                    (hour, value)
+                    for hour, value in values
+                    if hour not in stored or hour in recalculated
+                ]
+            previous_sum = 0.0 if stored else (await self._last_sum(statistic_id))[0]
+            rows, revised = merge_statistics(stored, values, previous_sum)
+            self._write_statistics(metadata, rows)
+        return revised
+
+    def _write_statistics(
+        self,
+        metadata: StatisticMetaData,
+        rows: list[tuple[datetime, float | None, float]],
+    ) -> None:
+        if not rows:
+            return
+        self._queued_statistics.add(metadata["statistic_id"])
+        async_add_external_statistics(
+            self.hass,
+            metadata,
+            [StatisticData(start=start, state=v, sum=s) for start, v, s in rows],
+        )
 
     # --- incremental imports (every update) ---
 
-    async def _import_hourly_statistics(
+    async def _import_statistics(
         self, zaehlpunkt: str, directions: list[Direction]
     ) -> None:
-        backfill_start = datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)
-        last = {
-            direction: await self._last_sum(
-                self._energy_metadata(zaehlpunkt, direction)["statistic_id"]
-            )
+        with_cost = bool(
+            self.entry.options.get(CONF_PRICE_ENTITY)
+            and Direction.CONSUMPTION in directions
+        )
+        metadata = {
+            direction: self._energy_metadata(zaehlpunkt, direction)
             for direction in directions
         }
-        # One request for all directions, reaching back as far as any needs.
-        von = min(start_after or backfill_start for _, start_after in last.values())
+        statistic_ids = [data["statistic_id"] for data in metadata.values()]
+        if with_cost:
+            statistic_ids.append(self._cost_metadata(zaehlpunkt)["statistic_id"])
+
+        # One request for everything, reaching back as far as any statistic needs.
+        today = dt_util.start_of_local_day()
+        von = today - timedelta(days=RECHECK_DAYS)
+        for statistic_id in statistic_ids:
+            _, last_start = await self._last_sum(statistic_id)
+            von = min(von, last_start or today - timedelta(days=BACKFILL_DAYS))
         registers = await self.hass.async_add_executor_job(
             self._fetch_quarter_hours,
             zaehlpunkt,
-            von.strftime("%Y-%m-%d"),
-            datetime.now().strftime("%Y-%m-%d"),
+            dt_util.as_local(von).strftime("%Y-%m-%d"),
+            today.strftime("%Y-%m-%d"),
         )
 
-        for direction, (total, start_after) in last.items():
+        for direction in directions:
             messwerte = registers.get(direction, [])
             self._record_datapoint(zaehlpunkt, latest_period_end(messwerte))
-
-            statistics: list[StatisticData] = []
-            for start, kwh in bucket_hourly(messwerte):
-                if start_after is not None and start <= start_after:
-                    continue
-                total += kwh
-                statistics.append(StatisticData(start=start, state=kwh, sum=total))
-
-            if statistics:
-                async_add_external_statistics(
-                    self.hass, self._energy_metadata(zaehlpunkt, direction), statistics
+            energy = bucket_hourly(messwerte)
+            revised = await self._merge_statistics(metadata[direction], energy)
+            if revised:
+                _LOGGER.info(
+                    "Corrected %d hours of %s for %s",
+                    len(revised),
+                    direction,
+                    mask_zaehlpunkt(zaehlpunkt),
                 )
+            if with_cost and direction is Direction.CONSUMPTION and energy:
+                await self._import_cost(zaehlpunkt, energy, revised)
+        self._check_days(zaehlpunkt, registers)
 
-    async def _import_cost_statistics(self, zaehlpunkt: str) -> None:
-        price_entity = self.entry.options.get(CONF_PRICE_ENTITY)
-        if not price_entity:
-            return
-
+    async def _import_cost(
+        self,
+        zaehlpunkt: str,
+        energy: list[tuple[datetime, float]],
+        revised: set[datetime],
+    ) -> None:
         try:
-            metadata = self._cost_metadata(zaehlpunkt)
-            total, start_after = await self._last_sum(metadata["statistic_id"])
-            window_start = start_after or (
-                datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)
+            costs = await self._calculate_cost(zaehlpunkt, energy)
+            # Only touch stored costs if the energy changed: the price sensor may
+            # report slightly different prices later, or be a different one.
+            await self._merge_statistics(
+                self._cost_metadata(zaehlpunkt), costs, recalculated=revised
             )
-            von = window_start.strftime("%Y-%m-%d")
-            bis = datetime.now().strftime("%Y-%m-%d")
-
-            registers = await self.hass.async_add_executor_job(
-                self._fetch_quarter_hours, zaehlpunkt, von, bis
-            )
-            energy_buckets = bucket_hourly(registers.get(Direction.CONSUMPTION, []))
-            price_map = await self._build_price_map(
-                price_entity, window_start, datetime.now(timezone.utc)
-            )
-
-            rows = compute_hourly_cost(
-                energy_buckets, price_map, start_after=start_after, starting_total=total
-            )
-            _LOGGER.debug(
-                "cost(update) %s: energy_hours=%d price_hours=%d rows=%d entity=%s",
-                mask_zaehlpunkt(zaehlpunkt),
-                len(energy_buckets),
-                len(price_map),
-                len(rows),
-                price_entity,
-            )
-            if rows:
-                stats = [StatisticData(start=h, state=c, sum=s) for h, c, s in rows]
-                async_add_external_statistics(self.hass, metadata, stats)
-        except WNAPIRateLimitError:
-            # Do not carry on with the next meter.
-            raise
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Cost import failed for %s", mask_zaehlpunkt(zaehlpunkt))
+
+    async def _calculate_cost(
+        self, zaehlpunkt: str, energy: list[tuple[datetime, float]]
+    ) -> list[tuple[datetime, float]]:
+        price_entity = self.entry.options[CONF_PRICE_ENTITY]
+        price_map = await self._build_price_map(
+            price_entity, energy[0][0], datetime.now(timezone.utc)
+        )
+        costs = hourly_cost(energy, price_map)
+        _LOGGER.debug(
+            "cost %s: energy_hours=%d price_hours=%d priced=%d entity=%s",
+            mask_zaehlpunkt(zaehlpunkt),
+            len(energy),
+            len(price_map),
+            len(costs),
+            price_entity,
+        )
+        return costs
+
+    def _check_days(
+        self, zaehlpunkt: str, registers: dict[Direction, list[dict]]
+    ) -> None:
+        """Compare the quarter-hour values with the meter readings, per day."""
+        result: dict[str, dict[str, int]] = {}
+        settled = dt_util.start_of_local_day() - timedelta(days=MISMATCH_WARNING_DAYS)
+        for direction, counters in self._counter_values.get(zaehlpunkt, {}).items():
+            messwerte = registers.get(direction)
+            # An estimated reading only shifts energy between the days next to
+            # it, so compare across it instead.
+            counters = measured_only(counters)
+            if not messwerte or len(counters) < 2:
+                continue
+            days = mismatched_days(counters, messwerte)
+            result[direction] = {
+                "compared": len(counters) - 1,
+                "mismatched": len(days),
+            }
+            for day in days:
+                key = (zaehlpunkt, direction, day)
+                if day >= settled or key in self._reported_days:
+                    continue
+                self._reported_days.add(key)
+                _LOGGER.warning(
+                    "The %s of %s on %s does not add up to the meter readings."
+                    " Values may be missing or estimated; they are updated if the"
+                    " API provides better ones within %d days",
+                    direction,
+                    mask_zaehlpunkt(zaehlpunkt),
+                    dt_util.as_local(day).date(),
+                    RECHECK_DAYS,
+                )
+        self.meter_info[zaehlpunkt]["days"] = result
 
     # --- full history (on-demand service) ---
 
@@ -364,49 +479,31 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 partial(self._fetch_quarter_hours, zaehlpunkt, paginate=True)
             )
             for direction, messwerte in registers.items():
-                buckets = bucket_hourly(messwerte)
-                total = 0.0
-                energy_stats: list[StatisticData] = []
-                for start, kwh in buckets:
-                    total += kwh
-                    energy_stats.append(
-                        StatisticData(start=start, state=kwh, sum=total)
-                    )
-                async_add_external_statistics(
-                    self.hass,
-                    self._energy_metadata(zaehlpunkt, direction),
-                    energy_stats,
+                energy = bucket_hourly(messwerte)
+                await self._replace_statistics(
+                    self._energy_metadata(zaehlpunkt, direction), energy
                 )
                 if direction is Direction.CONSUMPTION:
-                    await self._import_full_cost(zaehlpunkt, buckets)
+                    await self._import_full_cost(zaehlpunkt, energy)
             _LOGGER.info(
                 "Full history import done for %s", mask_zaehlpunkt(zaehlpunkt)
             )
 
-    async def _import_full_cost(
-        self, zaehlpunkt: str, buckets: list[tuple[datetime, float]]
+    async def _replace_statistics(
+        self, metadata: StatisticMetaData, values: list[tuple[datetime, float]]
     ) -> None:
-        price_entity = self.entry.options.get(CONF_PRICE_ENTITY)
-        if not price_entity:
+        rows, _ = merge_statistics({}, values)
+        async with self._statistics_lock:
+            self._write_statistics(metadata, rows)
+
+    async def _import_full_cost(
+        self, zaehlpunkt: str, energy: list[tuple[datetime, float]]
+    ) -> None:
+        if not self.entry.options.get(CONF_PRICE_ENTITY):
             return
         try:
-            price_map = await self._build_price_map(
-                price_entity, buckets[0][0], datetime.now(timezone.utc)
-            )
-            rows = compute_hourly_cost(buckets, price_map, starting_total=0.0)
-            _LOGGER.debug(
-                "cost(full) %s: energy_hours=%d price_hours=%d rows=%d entity=%s",
-                mask_zaehlpunkt(zaehlpunkt),
-                len(buckets),
-                len(price_map),
-                len(rows),
-                price_entity,
-            )
-            if rows:
-                stats = [StatisticData(start=h, state=c, sum=s) for h, c, s in rows]
-                async_add_external_statistics(
-                    self.hass, self._cost_metadata(zaehlpunkt), stats
-                )
+            costs = await self._calculate_cost(zaehlpunkt, energy)
+            await self._replace_statistics(self._cost_metadata(zaehlpunkt), costs)
         except Exception:  # noqa: BLE001
             _LOGGER.exception(
                 "Full-history cost import failed for %s", mask_zaehlpunkt(zaehlpunkt)
@@ -434,13 +531,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         for row in stats.get(price_entity, []):
             if row.get("mean") is None:
                 continue
-            raw = row["start"]
-            start = (
-                raw
-                if isinstance(raw, datetime)
-                else datetime.fromtimestamp(raw, tz=timezone.utc)
-            )
-            hour = start.replace(minute=0, second=0, microsecond=0)
+            hour = _row_start(row).replace(minute=0, second=0, microsecond=0)
             prices[hour] = row["mean"]
 
         state = self.hass.states.get(price_entity)

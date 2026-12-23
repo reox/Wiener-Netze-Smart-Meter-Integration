@@ -1,16 +1,19 @@
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from logic import (
     Direction,
     bucket_hourly,
-    compute_hourly_cost,
     describe_registers,
+    hourly_cost,
     latest_daily_reading,
     latest_meter_counter,
     latest_period_end,
     lookback_dates,
     mask_zaehlpunkt,
+    measured_only,
+    merge_statistics,
+    mismatched_days,
     next_fetch_time,
     parse_price_data,
     split_registers,
@@ -70,9 +73,11 @@ def test_split_registers_ignores_unknown_and_empty():
 
 def test_describe_registers_contains_no_readings():
     data = {"zaehlwerke": [_register("1-1:2.9.0", 111, 222), _register("9-9:9.9.9")]}
+    data["zaehlwerke"][0]["messwerte"][0]["qualitaet"] = "EST"
+    data["zaehlwerke"][0]["messwerte"][1]["qualitaet"] = "VAL"
     assert describe_registers(data, "DAY") == [
-        {"obis_code": "1-1:2.9.0", "unit": "WH", "values": 2, "used_as": "feed_in"},
-        {"obis_code": "9-9:9.9.9", "unit": "WH", "values": 0, "used_as": None},
+        {"obis_code": "1-1:2.9.0", "unit": "WH", "values": 2, "estimated": 1, "used_as": "feed_in"},
+        {"obis_code": "9-9:9.9.9", "unit": "WH", "values": 0, "estimated": 0, "used_as": None},
     ]
     assert describe_registers(None, "DAY") == []
 
@@ -121,27 +126,126 @@ def test_parse_price_data_to_utc_hours():
     assert prices[_utc(2026, 6, 18, 23)] == 0.30083
 
 
-def test_compute_hourly_cost_multiplies_and_accumulates():
+def test_hourly_cost_skips_hours_without_price():
     energy = [(_utc(2026, 6, 18, 8), 1.0), (_utc(2026, 6, 18, 9), 0.5)]
-    prices = {_utc(2026, 6, 18, 8): 0.30, _utc(2026, 6, 18, 9): 0.40}
-    result = compute_hourly_cost(energy, prices)
-    # 1 kWh * 0.30 = 0.30 ; 0.5 kWh * 0.40 = 0.20
-    assert result[0] == (_utc(2026, 6, 18, 8), 0.30, 0.30)
-    assert round(result[1][1], 4) == 0.20
-    assert round(result[1][2], 4) == 0.50
+    assert hourly_cost(energy, {_utc(2026, 6, 18, 9): 0.40}) == [
+        (_utc(2026, 6, 18, 9), 0.2)
+    ]
 
 
-def test_compute_hourly_cost_skips_unpriced_and_respects_start_after():
-    energy = [(_utc(2026, 6, 18, 8), 1.0), (_utc(2026, 6, 18, 9), 1.0)]
-    prices = {_utc(2026, 6, 18, 9): 0.40}  # hour 8 has no price
-    result = compute_hourly_cost(
-        energy, prices, start_after=_utc(2026, 6, 18, 7), starting_total=5.0
-    )
-    assert len(result) == 1
-    assert result[0] == (_utc(2026, 6, 18, 9), 0.40, 5.40)
+def _hours(*values, first=0):
+    """[(hour, value)], leaving out hours with None."""
+    return [
+        (_utc(2026, 6, 18, first + n), float(value))
+        for n, value in enumerate(values)
+        if value is not None
+    ]
 
-    # start_after excludes hour 9
-    assert compute_hourly_cost(energy, prices, start_after=_utc(2026, 6, 18, 9)) == []
+
+def _stored(values, previous_sum=0.0):
+    rows, _ = merge_statistics({}, values, previous_sum)
+    return {hour: (value, total) for hour, value, total in rows}
+
+
+def _apply(stored, rows):
+    return stored | {hour: (value, total) for hour, value, total in rows}
+
+
+def test_merge_into_nothing_accumulates():
+    rows, revised = merge_statistics({}, _hours(1, 2, 3), 10.0)
+    assert [total for _, _, total in rows] == [11, 13, 16]
+    assert revised == set()
+
+
+def test_merge_unchanged_writes_nothing():
+    stored = _stored(_hours(1, 2, 3), 10.0)
+    assert merge_statistics(stored, _hours(1, 2, 3)) == ([], set())
+    # Missing in the new data is not a reason to remove anything.
+    assert merge_statistics(stored, _hours(1)) == ([], set())
+
+
+def test_merge_appends_only_new_hours():
+    stored = _stored(_hours(1, 2), 10.0)
+    rows, revised = merge_statistics(stored, _hours(1, 2, 3))
+    assert rows == [(_utc(2026, 6, 18, 2), 3, 16)]
+    assert revised == set()
+
+
+def test_merge_equals_import_of_final_values():
+    """Corrections, gaps and new hours give the same result as a clean import."""
+    final = _hours(4, 2, 5, 1, 7)
+    for before in (
+        _hours(4, 9, 5, 1),  # changed
+        _hours(4, None, 5, 1),  # gap
+        _hours(None, 2, 5, 1),  # missing at the start
+        _hours(1, None, 5, 9),  # several
+    ):
+        stored = _stored(before, 10.0)
+        rows, revised = merge_statistics(stored, final)
+        assert _apply(stored, rows) == _stored(final, 10.0)
+        assert revised == {
+            hour for hour, value in final[:4] if dict(before).get(hour) != value
+        }
+
+
+def test_merge_writes_from_first_correction_only():
+    stored = _stored(_hours(1, 2, 3, 4), 10.0)
+    rows, revised = merge_statistics(stored, _hours(1, 2, 5, 4))
+    assert rows == [(_utc(2026, 6, 18, 2), 5, 18), (_utc(2026, 6, 18, 3), 4, 22)]
+    assert revised == {_utc(2026, 6, 18, 2)}
+
+
+def test_merge_keeps_manual_sum_adjustment():
+    stored = _stored(_hours(1, 2, 3), 10.0)
+    last = _utc(2026, 6, 18, 2)
+    stored[last] = (3.0, 116.0)  # the user added 100
+    rows, _ = merge_statistics(stored, _hours(1, 3, 3, 1))
+    assert [total for _, _, total in rows] == [14, 117, 118]
+
+
+def _day_of_quarters(day, wh):
+    start = _utc(2026, 6, day, 0)
+    return [
+        {
+            "messwert": wh,
+            "zeitVon": (start + timedelta(minutes=15 * n)).strftime(
+                "%Y-%m-%dT%H:%M:%S.000Z"
+            ),
+        }
+        for n in range(96)
+    ]
+
+
+def _counters(*values):
+    return [
+        {"messwert": value, "zeitBis": f"2026-06-{10 + n}T00:00:00.000Z"}
+        for n, value in enumerate(values)
+    ]
+
+
+def test_mismatched_days():
+    values = _day_of_quarters(10, 10) + _day_of_quarters(11, 20)
+    good = _counters(5000, 5960, 7880)
+    assert mismatched_days(good[::-1], values) == []
+    # Rounding of the quarter-hours is tolerated.
+    assert mismatched_days(_counters(5000, 6008, 7928), values) == []
+    # Four quarter-hours are missing on the second day.
+    assert mismatched_days(good, values[:-4]) == []
+    assert mismatched_days(good, values[:-8]) == [_utc(2026, 6, 11, 0)]
+    # A replaced meter starts at a lower reading.
+    assert mismatched_days(_counters(5000, 5960, 3), values) == []
+
+
+def test_mismatched_days_across_estimated_reading():
+    values = _day_of_quarters(10, 10) + _day_of_quarters(11, 20)
+    counters = _counters(5000, 6440, 7880)  # evenly spread instead of 5960
+    counters[1]["qualitaet"] = "EST"
+    assert len(mismatched_days(counters, values)) == 2
+    assert mismatched_days(measured_only(counters), values) == []
+    # Missing values are still found, for the period between the measurements.
+    assert mismatched_days(measured_only(counters), values[:-8]) == [
+        _utc(2026, 6, 10, 0)
+    ]
 
 
 def test_latest_meter_counter():
