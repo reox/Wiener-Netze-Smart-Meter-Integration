@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from enum import StrEnum
 
 LOOKBACK_DAYS = 5
 
@@ -11,9 +12,30 @@ LOOKBACK_DAYS = 5
 MIN_FETCH_GAP = timedelta(minutes=1)
 
 
+class Direction(StrEnum):
+    CONSUMPTION = "consumption"
+    FEED_IN = "feed_in"
+
+
+INTERVAL_REGISTERS = {
+    "1-1:1.9.0": Direction.CONSUMPTION,
+    "1-1:2.9.0": Direction.FEED_IN,
+}
+COUNTER_REGISTERS = {
+    "1-1:1.8.0": Direction.CONSUMPTION,
+    "1-1:2.8.0": Direction.FEED_IN,
+}
+# Value type (wertetyp) -> OBIS codes we understand. Kept separate per type, so
+# that a counter is never mistaken for the energy of an interval.
+REGISTERS = {
+    "QUARTER_HOUR": INTERVAL_REGISTERS,
+    "DAY": INTERVAL_REGISTERS,
+    "METER_READ": COUNTER_REGISTERS,
+}
+
+
 @dataclass
 class MeterReading:
-    zaehlpunkt: str
     daily_kwh: float
     reading_date: str
     period_end: datetime
@@ -64,58 +86,54 @@ def next_fetch_time(now: datetime, first: time, interval_hours: int) -> datetime
     return min(slot for slot in slots if slot > earliest)
 
 
-def latest_daily_reading(client, zaehlpunkt: str, *, now: datetime | None = None) -> MeterReading | None:
-    now = now or datetime.now()
-    von = (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
-    bis = now.strftime("%Y-%m-%d")
-    data = client.get_daily_values(zaehlpunkt, von, bis)
-    if not data:
-        return None
+def split_registers(data: dict | None, wertetyp: str) -> dict[Direction, list[dict]]:
+    """Values per direction. Unknown and empty registers are left out."""
+    result: dict[Direction, list[dict]] = {}
+    for zaehlwerk in (data or {}).get("zaehlwerke") or []:
+        direction = REGISTERS[wertetyp].get(zaehlwerk.get("obisCode"))
+        messwerte = zaehlwerk.get("messwerte")
+        if direction and messwerte:
+            result.setdefault(direction, []).extend(messwerte)
+    return result
 
-    messwerte = (data.get("zaehlwerke") or [{}])[0].get("messwerte") or []
-    if not messwerte:
-        return None
 
-    latest = messwerte[-1]
+def describe_registers(data: dict | None, wertetyp: str) -> list[dict]:
+    """Summary of the registers in a response, without any readings."""
+    return [
+        {
+            "obis_code": zaehlwerk.get("obisCode"),
+            "unit": zaehlwerk.get("einheit"),
+            "values": len(zaehlwerk.get("messwerte") or []),
+            "used_as": REGISTERS[wertetyp].get(zaehlwerk.get("obisCode")),
+        }
+        for zaehlwerk in (data or {}).get("zaehlwerke") or []
+    ]
+
+
+def lookback_dates(now: datetime) -> tuple[str, str]:
+    """Date range in which to look for the latest daily values."""
+    von = now - timedelta(days=LOOKBACK_DAYS)
+    return von.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d")
+
+
+def _latest(messwerte: list[dict]) -> dict:
+    return max(messwerte, key=lambda m: parse_api_time(m["zeitBis"]))
+
+
+def latest_daily_reading(messwerte: list[dict]) -> MeterReading:
+    latest = _latest(messwerte)
     return MeterReading(
-        zaehlpunkt=zaehlpunkt,
         daily_kwh=latest["messwert"] / 1000,
         reading_date=latest["zeitBis"][:10],
         period_end=parse_api_time(latest["zeitBis"]),
     )
 
 
-def latest_meter_counter(
-    client, zaehlpunkt: str, *, now: datetime | None = None
-) -> MeterCounter | None:
-    now = now or datetime.now()
-    von = (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
-    bis = now.strftime("%Y-%m-%d")
-    data = client.get_meter_readings(zaehlpunkt, von, bis) or {}
-    messwerte = (data.get("zaehlwerke") or [{}])[0].get("messwerte") or []
-    if not messwerte:
-        return None
-
-    latest = max(messwerte, key=lambda m: parse_api_time(m["zeitBis"]))
+def latest_meter_counter(messwerte: list[dict]) -> MeterCounter:
+    latest = _latest(messwerte)
     return MeterCounter(
         kwh=latest["messwert"] / 1000, as_of=parse_api_time(latest["zeitBis"])
     )
-
-
-def quarter_hour_messwerte(
-    client,
-    zaehlpunkt: str,
-    von: str | None = None,
-    bis: str | None = None,
-    paginate: bool = False,
-    chunk_days: int = 90,
-) -> list[dict]:
-    data = client.get_quarter_hour_values(
-        zaehlpunkt, von, bis, paginate=paginate, chunk_days=chunk_days
-    )
-    if not data:
-        return []
-    return (data.get("zaehlwerke") or [{}])[0].get("messwerte") or []
 
 
 def bucket_hourly(messwerte: list[dict]) -> list[tuple[datetime, float]]:

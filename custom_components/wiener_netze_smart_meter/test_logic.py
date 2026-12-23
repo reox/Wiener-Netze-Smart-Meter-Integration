@@ -2,14 +2,18 @@ from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 from logic import (
+    Direction,
     bucket_hourly,
     compute_hourly_cost,
+    describe_registers,
     latest_daily_reading,
     latest_meter_counter,
     latest_period_end,
+    lookback_dates,
     mask_zaehlpunkt,
     next_fetch_time,
     parse_price_data,
+    split_registers,
 )
 
 
@@ -20,52 +24,70 @@ def _utc(y, m, d, h):
     return datetime(y, m, d, h, tzinfo=timezone.utc)
 
 
-class StubClient:
-    def __init__(self, payload):
-        self.payload = payload
-        self.calls = []
+def _register(code, *values, unit="WH"):
+    """A synthetic register with one value per day, ending 2026-06-17 onwards."""
+    return {
+        "obisCode": code,
+        "einheit": unit,
+        "messwerte": [
+            {"messwert": value, "zeitBis": f"2026-06-{17 + n}T22:00:00.000Z"}
+            for n, value in enumerate(values)
+        ],
+    }
 
-    def get_daily_values(self, zaehlpunkt, von, bis):
-        self.calls.append((zaehlpunkt, von, bis))
-        return self.payload
 
-    get_meter_readings = get_daily_values
-
-
-def test_returns_latest_messwert():
-    client = StubClient(
-        {
-            "zaehlwerke": [
-                {
-                    "messwerte": [
-                        {"messwert": 100, "zeitBis": "2026-06-17T22:00:00.000Z"},
-                        {"messwert": 200, "zeitBis": "2026-06-18T22:00:00.000Z"},
-                    ]
-                }
-            ]
+def test_split_registers_by_obis_code_not_position():
+    feed_in, consumption = _register("1-1:2.9.0", 5), _register("1-1:1.9.0", 7)
+    for zaehlwerke in ([feed_in, consumption], [consumption, feed_in]):
+        assert split_registers({"zaehlwerke": zaehlwerke}, "DAY") == {
+            Direction.CONSUMPTION: consumption["messwerte"],
+            Direction.FEED_IN: feed_in["messwerte"],
         }
-    )
-    reading = latest_daily_reading(client, "AT001", now=datetime(2026, 6, 19))
-    assert reading.daily_kwh == 0.2
-    assert reading.reading_date == "2026-06-18"
-    assert reading.period_end == _utc(2026, 6, 18, 22)
-    assert reading.zaehlpunkt == "AT001"
 
 
-def test_returns_none_when_no_data():
-    assert latest_daily_reading(StubClient(None), "AT001") is None
-    assert latest_daily_reading(StubClient({"zaehlwerke": []}), "AT001") is None
-    assert (
-        latest_daily_reading(StubClient({"zaehlwerke": [{"messwerte": []}]}), "AT001")
-        is None
-    )
+def test_split_registers_keeps_counters_and_intervals_apart():
+    interval = {"zaehlwerke": [_register("1-1:1.9.0", 1), _register("1-1:2.9.0", 1)]}
+    counter = {"zaehlwerke": [_register("1-1:1.8.0", 1), _register("1-1:2.8.0", 1)]}
+    for wertetyp in ("DAY", "QUARTER_HOUR"):
+        assert len(split_registers(interval, wertetyp)) == 2
+        assert split_registers(counter, wertetyp) == {}
+    assert len(split_registers(counter, "METER_READ")) == 2
+    assert split_registers(interval, "METER_READ") == {}
 
 
-def test_uses_lookback_window():
-    client = StubClient({"zaehlwerke": [{"messwerte": []}]})
-    latest_daily_reading(client, "AT001", now=datetime(2026, 6, 19))
-    zaehlpunkt, von, bis = client.calls[0]
-    assert (zaehlpunkt, von, bis) == ("AT001", "2026-06-14", "2026-06-19")
+def test_split_registers_ignores_unknown_and_empty():
+    data = {
+        "zaehlwerke": [
+            _register("9-9:9.9.9", 1),
+            _register("1-1:2.9.0"),
+            {"messwerte": [{"messwert": 1}]},
+        ]
+    }
+    assert split_registers(data, "DAY") == {}
+    assert split_registers({"zaehlwerke": []}, "DAY") == {}
+    assert split_registers(None, "DAY") == {}
+
+
+def test_describe_registers_contains_no_readings():
+    data = {"zaehlwerke": [_register("1-1:2.9.0", 111, 222), _register("9-9:9.9.9")]}
+    assert describe_registers(data, "DAY") == [
+        {"obis_code": "1-1:2.9.0", "unit": "WH", "values": 2, "used_as": "feed_in"},
+        {"obis_code": "9-9:9.9.9", "unit": "WH", "values": 0, "used_as": None},
+    ]
+    assert describe_registers(None, "DAY") == []
+
+
+def test_latest_daily_reading():
+    messwerte = _register("1-1:1.9.0", 100, 200)["messwerte"]
+    for values in (messwerte, messwerte[::-1]):
+        reading = latest_daily_reading(values)
+        assert reading.daily_kwh == 0.2
+        assert reading.reading_date == "2026-06-18"
+        assert reading.period_end == _utc(2026, 6, 18, 22)
+
+
+def test_lookback_dates():
+    assert lookback_dates(datetime(2026, 6, 19)) == ("2026-06-14", "2026-06-19")
 
 
 def test_bucket_hourly_sums_quarters_into_hours():
@@ -123,25 +145,10 @@ def test_compute_hourly_cost_skips_unpriced_and_respects_start_after():
 
 
 def test_latest_meter_counter():
-    client = StubClient(
-        {
-            "zaehlwerke": [
-                {
-                    "messwerte": [
-                        {"messwert": 12345678, "zeitBis": "2026-06-18T22:00:00.000Z"},
-                        {"messwert": 12340000, "zeitBis": "2026-06-17T22:00:00.000Z"},
-                    ]
-                }
-            ]
-        }
-    )
-    counter = latest_meter_counter(client, "AT001", now=datetime(2026, 6, 19))
+    messwerte = _register("1-1:1.8.0", 12340000, 12345678)["messwerte"]
+    counter = latest_meter_counter(messwerte[::-1])
     assert counter.kwh == 12345.678
     assert counter.as_of == _utc(2026, 6, 18, 22)
-    assert client.calls == [("AT001", "2026-06-14", "2026-06-19")]
-
-    for empty in (None, {"zaehlwerke": []}, {"zaehlwerke": [{"messwerte": []}]}):
-        assert latest_meter_counter(StubClient(empty), "AT001") is None
 
 
 def test_mask_zaehlpunkt():
@@ -203,20 +210,7 @@ def test_next_fetch_time_across_dst():
 
 
 if __name__ == "__main__":
-    test_returns_latest_messwert()
-    test_returns_none_when_no_data()
-    test_uses_lookback_window()
-    test_bucket_hourly_sums_quarters_into_hours()
-    test_bucket_hourly_empty()
-    test_parse_price_data_to_utc_hours()
-    test_compute_hourly_cost_multiplies_and_accumulates()
-    test_compute_hourly_cost_skips_unpriced_and_respects_start_after()
-    test_latest_meter_counter()
-    test_mask_zaehlpunkt()
-    test_latest_period_end()
-    test_next_fetch_time_follows_daily_slots()
-    test_next_fetch_time_carries_slots_past_midnight()
-    test_next_fetch_time_restarts_daily_for_uneven_intervals()
-    test_next_fetch_time_skips_slot_when_timer_fires_early()
-    test_next_fetch_time_across_dst()
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
     print("ok")

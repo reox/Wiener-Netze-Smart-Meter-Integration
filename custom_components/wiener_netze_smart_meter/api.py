@@ -250,14 +250,9 @@ def _merge_chunks(chunks: list[dict]) -> dict | None:
         return None
     registers: dict[str | None, dict] = {}
     for chunk in chunks:
-        zaehlwerke = chunk.get("zaehlwerke") or []
-        for zaehlwerk in zaehlwerke:
-            if len(registers) == 1 and len(zaehlwerke) == 1:
-                # The only register of the meter, even if its code changed.
-                merged = next(iter(registers.values()))
-            else:
-                merged = registers.setdefault(
-                    zaehlwerk.get("obisCode"), {**zaehlwerk, "messwerte": []}
-                )
+        for zaehlwerk in chunk.get("zaehlwerke") or []:
+            merged = registers.setdefault(
+                zaehlwerk.get("obisCode"), {**zaehlwerk, "messwerte": []}
+            )
             merged["messwerte"].extend(zaehlwerk.get("messwerte") or [])
     return {**chunks[0], "zaehlwerke": list(registers.values())}

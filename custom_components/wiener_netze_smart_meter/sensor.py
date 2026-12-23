@@ -5,29 +5,54 @@ from datetime import datetime
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfEnergy
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import WNSmartMeterCoordinator
+from .logic import Direction, MeterCounter, MeterReading
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities
 ) -> None:
     coordinator: WNSmartMeterCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        sensor(coordinator, zaehlpunkt)
-        for zaehlpunkt in coordinator.known_zaehlpunkte
-        for sensor in (
-            DailyEnergySensor,
-            MeterReadingSensor,
-            LastFetchAttemptSensor,
-            LastDatapointSensor,
-        )
-    )
+    added: set[str] = set()
+
+    @callback
+    def _add_new_sensors() -> None:
+        new = [
+            sensor
+            for zaehlpunkt in list(coordinator.known_zaehlpunkte)
+            for sensor in _sensors(coordinator, zaehlpunkt)
+            if sensor.unique_id not in added
+        ]
+        if new:
+            added.update(sensor.unique_id for sensor in new)
+            async_add_entities(new)
+
+    _add_new_sensors()
+    # A meter can start to feed in, or be added to the account, at any time.
+    entry.async_on_unload(coordinator.async_add_listener(_add_new_sensors))
+
+
+def _sensors(
+    coordinator: WNSmartMeterCoordinator, zaehlpunkt: str
+) -> list[SmartMeterSensor]:
+    return [
+        LastFetchAttemptSensor(coordinator, zaehlpunkt),
+        LastDatapointSensor(coordinator, zaehlpunkt),
+        *(
+            DailyEnergySensor(coordinator, zaehlpunkt, direction)
+            for direction in coordinator.directions(zaehlpunkt, "DAY")
+        ),
+        *(
+            MeterReadingSensor(coordinator, zaehlpunkt, direction)
+            for direction in coordinator.directions(zaehlpunkt, "METER_READ")
+        ),
+    ]
 
 
 class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity):
@@ -45,7 +70,24 @@ class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity)
         )
 
 
-class DailyEnergySensor(SmartMeterSensor):
+class DirectionSensor(SmartMeterSensor):
+    """An energy sensor that exists for consumption and for feed-in."""
+
+    # Direction -> (name, unique ID suffix)
+    _variants: dict[Direction, tuple[str, str]]
+
+    def __init__(
+        self,
+        coordinator: WNSmartMeterCoordinator,
+        zaehlpunkt: str,
+        direction: Direction,
+    ) -> None:
+        self._direction = direction
+        self._attr_name, self._unique_id_suffix = self._variants[direction]
+        super().__init__(coordinator, zaehlpunkt)
+
+
+class DailyEnergySensor(DirectionSensor):
     # Informational only: no state_class, so HA does not generate long-term
     # statistics from it and it is not offered on the Energy dashboard. The
     # time-accurate source is the hourly external statistics in the coordinator.
@@ -53,37 +95,50 @@ class DailyEnergySensor(SmartMeterSensor):
     # attribute for the day it actually belongs to.
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-    _attr_name = "Latest daily energy"
-    _unique_id_suffix = "daily_energy"
+    _variants = {
+        Direction.CONSUMPTION: ("Latest daily energy", "daily_energy"),
+        Direction.FEED_IN: ("Latest daily feed-in", "daily_feed_in"),
+    }
+
+    @property
+    def _reading(self) -> MeterReading | None:
+        return self.coordinator.data.get(self._zaehlpunkt, {}).get(self._direction)
 
     @property
     def native_value(self) -> float | None:
-        reading = self.coordinator.data.get(self._zaehlpunkt)
+        reading = self._reading
         return reading.daily_kwh if reading else None
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
-        reading = self.coordinator.data.get(self._zaehlpunkt)
+        reading = self._reading
         return {"reading_date": reading.reading_date} if reading else {}
 
 
-class MeterReadingSensor(SmartMeterSensor):
+class MeterReadingSensor(DirectionSensor):
     # No state_class for the same reason as above: HA would book a whole day's
-    # consumption at the time of the fetch.
+    # energy at the time of the fetch.
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_suggested_display_precision = 3
-    _attr_name = "Meter reading"
-    _unique_id_suffix = "meter_reading"
+    _variants = {
+        Direction.CONSUMPTION: ("Meter reading", "meter_reading"),
+        Direction.FEED_IN: ("Meter reading feed-in", "meter_reading_feed_in"),
+    }
+
+    @property
+    def _counter(self) -> MeterCounter | None:
+        counters = self.coordinator.meter_counters.get(self._zaehlpunkt, {})
+        return counters.get(self._direction)
 
     @property
     def native_value(self) -> float | None:
-        counter = self.coordinator.meter_counters.get(self._zaehlpunkt)
+        counter = self._counter
         return counter.kwh if counter else None
 
     @property
     def extra_state_attributes(self) -> dict[str, datetime]:
-        counter = self.coordinator.meter_counters.get(self._zaehlpunkt)
+        counter = self._counter
         return {"reading_time": dt_util.as_local(counter.as_of)} if counter else {}
 
 

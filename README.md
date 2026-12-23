@@ -15,6 +15,7 @@ captchas, rate limiting, or website changes.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [What you get](#what-you-get)
+- [Feed-in (experimental)](#feed-in-experimental)
 - [Fetch schedule](#fetch-schedule)
 - [Cost tracking (dynamic tariff)](#cost-tracking-dynamic-tariff)
 - [Services](#services)
@@ -64,6 +65,8 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
   is not a live value: it is the state at midnight given in the `reading_time`
   attribute. It is not offered on the Energy dashboard, which would count a
   whole day's consumption at the time of the fetch.
+- For meters that feed in (e.g. solar), **Latest daily feed-in** and **Meter
+  reading feed-in** sensors. See [Feed-in](#feed-in-experimental).
 - Two diagnostic timestamp sensors per meter, which stay available while
   fetching fails:
   - **Last fetch attempt**: when the integration last started a regular fetch,
@@ -79,6 +82,32 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 Add the hourly statistic on the Energy dashboard under
 **Settings → Dashboards → Energy → Add consumption**, picking
 `wiener_netze_smart_meter:<meter>_hourly_energy`.
+
+## Feed-in (experimental)
+
+Energy fed into the grid gets its own sensors and the hourly statistic
+`wiener_netze_smart_meter:<meter>_hourly_feed_in`. Add it on the Energy dashboard
+as **Return to grid**. No costs are calculated for it.
+
+Consumption and feed-in are told apart by the OBIS code of each register:
+
+| | Consumption | Feed-in |
+|---|---|---|
+| Quarter-hour and daily values | `1-1:1.9.0` | `1-1:2.9.0` |
+| Meter reading | `1-1:1.8.0` | `1-1:2.8.0` |
+
+Registers with other codes are ignored and reported once in the log.
+
+This has not been tested with a real feed-in meter yet. If you have one, please
+open an issue and say whether it works. Attach the file from **Settings → Devices
+& Services → Wiener Netze Smart Meter → ⋮ → Download diagnostics**: it lists the
+type and registers of your meters, but no meter numbers, addresses or readings.
+
+If an earlier version imported your feed-in as consumption, remove the meter's
+`_hourly_energy` statistic from the Energy dashboard. You can then delete it and
+any `_hourly_cost` statistic of that meter under **Developer Tools →
+Statistics**. Only do this for meters that never consume. Run the
+[import service](#services) to import older feed-in data.
 
 ## Fetch schedule
 

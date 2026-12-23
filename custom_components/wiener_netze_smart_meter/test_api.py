@@ -206,7 +206,7 @@ def _ranges(client):
 
 
 def test_pagination_merges_chunks_in_order_and_stops_when_empty():
-    client = _logged_in_client(_chunk(3, 4), _chunk(1, 2, code="other"), _chunk())
+    client = _logged_in_client(_chunk(3, 4), _chunk(1, 2), _chunk())
     data = client.get_quarter_hour_values(
         ZAEHLPUNKT, "2026-01-01", "2026-01-31", paginate=True, chunk_days=5
     )
@@ -217,6 +217,19 @@ def test_pagination_merges_chunks_in_order_and_stops_when_empty():
     ]
     assert len(data["zaehlwerke"]) == 1
     assert [m["messwert"] for m in data["zaehlwerke"][0]["messwerte"]] == [1, 2, 3, 4]
+
+
+def test_pagination_never_mixes_registers():
+    client = _logged_in_client(
+        _chunk(2, code="1-1:2.9.0"), _chunk(1, code="1-1:1.9.0"), _chunk()
+    )
+    data = client.get_quarter_hour_values(
+        ZAEHLPUNKT, "2026-01-01", "2026-01-31", paginate=True, chunk_days=5
+    )
+    assert {
+        zaehlwerk["obisCode"]: [m["messwert"] for m in zaehlwerk["messwerte"]]
+        for zaehlwerk in data["zaehlwerke"]
+    } == {"1-1:1.9.0": [1], "1-1:2.9.0": [2]}
 
 
 def test_pagination_fetches_every_day_exactly_once():
