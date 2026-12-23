@@ -3,6 +3,7 @@
 import json
 import logging
 import traceback
+from datetime import date, timedelta
 
 import requests
 
@@ -200,21 +201,44 @@ def test_pagination_merges_chunks_in_order_and_stops_when_empty():
         ZAEHLPUNKT, "2026-01-01", "2026-01-31", paginate=True, chunk_days=5
     )
     assert _ranges(client) == [
-        ("2026-01-27", "2026-01-31"),
-        ("2026-01-22", "2026-01-26"),
-        ("2026-01-17", "2026-01-21"),
+        ("2026-01-26", "2026-01-31"),
+        ("2026-01-21", "2026-01-26"),
+        ("2026-01-16", "2026-01-21"),
     ]
     assert len(data["zaehlwerke"]) == 1
     assert [m["messwert"] for m in data["zaehlwerke"][0]["messwerte"]] == [1, 2, 3, 4]
 
 
-def test_pagination_leaves_no_single_day_and_handles_no_data():
-    client = _logged_in_client(_chunk(1))
-    client.get_quarter_hour_values(
-        ZAEHLPUNKT, "2026-01-01", "2026-01-06", paginate=True, chunk_days=5
-    )
-    assert _ranges(client) == [("2026-01-01", "2026-01-06")]
+def test_pagination_fetches_every_day_exactly_once():
+    first = date(2026, 1, 1)
+    # Include ranges that leave a rest of one day, or none.
+    for total_days in range(1, 13):
+        client = _logged_in_client()
 
+        def answer(method, url, params, **kwargs):
+            # Like the real API: one value per day, datumBis is not included.
+            day = date.fromisoformat(params["datumVon"])
+            end = date.fromisoformat(params["datumBis"])
+            assert day < end
+            return _chunk(*((d - first).days for d in _days(day, end)))
+
+        client._session.request = answer
+        data = client.get_quarter_hour_values(
+            ZAEHLPUNKT,
+            first.isoformat(),
+            (first + timedelta(days=total_days)).isoformat(),
+            paginate=True,
+            chunk_days=5,
+        )
+        values = [m["messwert"] for m in data["zaehlwerke"][0]["messwerte"]]
+        assert values == list(range(total_days))
+
+
+def _days(start, end):
+    return [start + timedelta(days=n) for n in range((end - start).days)]
+
+
+def test_pagination_handles_no_data():
     client = _logged_in_client(_chunk())
     assert client.get_quarter_hour_values(ZAEHLPUNKT, paginate=True) is None
 

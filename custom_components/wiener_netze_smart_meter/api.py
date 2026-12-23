@@ -85,11 +85,11 @@ class WNAPIClient:
         paginate: bool = False,
         chunk_days: int = 90,
     ) -> dict | None:
-        """Quarter-hour values for a range of YYYY-MM-DD dates.
+        """Quarter-hour values from datum_von up to, not including, datum_bis.
 
-        Defaults to the last three years. With paginate, the range is fetched
-        in chunks of chunk_days (at least 2), newest first, until a chunk
-        contains no more data.
+        Dates are YYYY-MM-DD and default to the last three years. With
+        paginate, the range is fetched in chunks of chunk_days, newest first,
+        until a chunk contains no more data.
         """
         end = date.fromisoformat(datum_bis) if datum_bis else date.today()
         start = date.fromisoformat(datum_von) if datum_von else end - DEFAULT_HISTORY
@@ -98,14 +98,11 @@ class WNAPIClient:
                 "QUARTER_HOUR", zaehlpunkt, start.isoformat(), end.isoformat()
             )
 
-        if chunk_days < 2:
-            raise ValueError("chunk_days must be at least 2")
+        if chunk_days < 1:
+            raise ValueError("chunk_days must be at least 1")
         chunks: list[dict] = []
         while start < end:
-            chunk_start = max(end - timedelta(days=chunk_days - 1), start)
-            if (chunk_start - start).days == 1:
-                # The API rejects a range of a single day, so do not leave one.
-                chunk_start = start
+            chunk_start = max(end - timedelta(days=chunk_days), start)
             chunk = self._get_messwerte(
                 "QUARTER_HOUR", zaehlpunkt, chunk_start.isoformat(), end.isoformat()
             )
@@ -114,14 +111,15 @@ class WNAPIClient:
             ):
                 break
             chunks.insert(0, chunk)
-            end = chunk_start - timedelta(days=1)
+            # The API excludes datumBis, so the next chunk ends where this starts.
+            end = chunk_start
         return _merge_chunks(chunks)
 
     def _get_messwerte(
         self, wertetyp: str, zaehlpunkt: str, datum_von: str, datum_bis: str
     ) -> dict | None:
         if datum_von == datum_bis:
-            # The API rejects a range of a single day.
+            # The API excludes datumBis and rejects an empty range.
             datum_bis = (date.fromisoformat(datum_bis) + timedelta(days=1)).isoformat()
         return self._get(
             f"zaehlpunkte/{zaehlpunkt}/messwerte",
