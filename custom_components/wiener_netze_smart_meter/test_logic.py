@@ -74,6 +74,18 @@ def test_split_registers_ignores_unknown_and_empty():
     assert split_registers(None, "DAY") == {}
 
 
+def test_split_registers_converts_units():
+    for unit, expected in (("WH", 7), ("Wh", 7), (None, 7), ("KWH", 7000), ("kWh", 7000)):
+        data = {"zaehlwerke": [_register("1-1:1.9.0", 7, unit=unit)]}
+        (messwert,) = split_registers(data, "DAY")[Direction.CONSUMPTION]
+        assert messwert["messwert"] == expected
+        assert data["zaehlwerke"][0]["messwerte"][0]["messwert"] == 7
+
+    data = {"zaehlwerke": [_register("1-1:1.9.0", 7, unit="VARH")]}
+    assert split_registers(data, "DAY") == {}
+    assert describe_registers(data, "DAY")[0]["used_as"] is None
+
+
 def test_describe_registers_contains_no_readings():
     data = {"zaehlwerke": [_register("1-1:2.9.0", 111, 222), _register("9-9:9.9.9")]}
     data["zaehlwerke"][0]["messwerte"][0]["qualitaet"] = "EST"
@@ -127,6 +139,14 @@ def test_parse_price_data_to_utc_hours():
     # 00:00 +02:00 == 22:00 UTC previous day
     assert prices[_utc(2026, 6, 18, 22)] == 0.315624
     assert prices[_utc(2026, 6, 18, 23)] == 0.30083
+
+
+def test_parse_price_data_averages_quarter_hours():
+    data = [
+        {"start_time": f"2026-06-19T00:{15 * n:02}:00+02:00", "price_per_kwh": price}
+        for n, price in enumerate((0.1, 0.2, 0.3, 0.4))
+    ]
+    assert parse_price_data(data) == {_utc(2026, 6, 18, 22): 0.25}
 
 
 def test_hourly_cost_skips_hours_without_price():

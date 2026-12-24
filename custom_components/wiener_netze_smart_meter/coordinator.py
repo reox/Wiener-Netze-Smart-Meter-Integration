@@ -118,7 +118,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self._registers_seen: dict[str, set[tuple[str, Direction]]] = {}
         # Zaehlpunkt -> anonymous description for the diagnostics download.
         self.meter_info: dict[str, dict] = {}
-        self._reported_registers: set[tuple[str, str, str | None]] = set()
+        self._reported_registers: set[tuple[str, str, str | None, str | None]] = (
+            set()
+        )
         # Zaehlpunkt -> daily counters from the current fetch, to check against.
         self._counter_values: dict[str, dict[Direction, list[dict]]] = {}
         self._reported_days: set[tuple[str, Direction, datetime]] = set()
@@ -173,12 +175,13 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             wertetyp
         ] = description
         for register in description:
-            key = (zaehlpunkt, wertetyp, register["obis_code"])
+            key = (zaehlpunkt, wertetyp, register["obis_code"], register["unit"])
             if register["used_as"] is None and key not in self._reported_registers:
                 self._reported_registers.add(key)
                 _LOGGER.warning(
-                    "Ignoring unknown register %s in the %s values of %s",
+                    "Ignoring unknown register %s with unit %s in the %s values of %s",
                     register["obis_code"],
+                    register["unit"],
                     wertetyp,
                     mask_zaehlpunkt(zaehlpunkt),
                 )

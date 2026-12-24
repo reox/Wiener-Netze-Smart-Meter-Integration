@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from enum import StrEnum
 from itertools import pairwise
+from statistics import fmean
 
 LOOKBACK_DAYS = 5
 
@@ -41,6 +42,7 @@ COUNTER_REGISTERS = {
     "1-1:1.8.0": Direction.CONSUMPTION,
     "1-1:2.8.0": Direction.FEED_IN,
 }
+WATT_HOURS = {"WH": 1, "KWH": 1000}
 # Value type (wertetyp) -> OBIS codes we understand. Kept separate per type, so
 # that a counter is never mistaken for the energy of an interval.
 REGISTERS = {
@@ -102,13 +104,27 @@ def next_fetch_time(now: datetime, first: time, interval_hours: int) -> datetime
     return min(slot for slot in slots if slot > earliest)
 
 
+def _unit_factor(zaehlwerk: dict) -> int | None:
+    """Watt-hours per unit, or None if it is not a known unit of energy."""
+    return WATT_HOURS.get((zaehlwerk.get("einheit") or "WH").upper())
+
+
+def _direction(zaehlwerk: dict, wertetyp: str) -> Direction | None:
+    if _unit_factor(zaehlwerk) is None:
+        return None
+    return REGISTERS[wertetyp].get(zaehlwerk.get("obisCode"))
+
+
 def split_registers(data: dict | None, wertetyp: str) -> dict[Direction, list[dict]]:
-    """Values per direction. Unknown and empty registers are left out."""
+    """Values in Wh per direction. Unknown and empty registers are left out."""
     result: dict[Direction, list[dict]] = {}
     for zaehlwerk in (data or {}).get("zaehlwerke") or []:
-        direction = REGISTERS[wertetyp].get(zaehlwerk.get("obisCode"))
+        direction = _direction(zaehlwerk, wertetyp)
         messwerte = zaehlwerk.get("messwerte")
         if direction and messwerte:
+            factor = _unit_factor(zaehlwerk)
+            if factor != 1:
+                messwerte = [m | {"messwert": m["messwert"] * factor} for m in messwerte]
             result.setdefault(direction, []).extend(messwerte)
     return result
 
@@ -124,7 +140,7 @@ def describe_registers(data: dict | None, wertetyp: str) -> list[dict]:
                 messwert.get("qualitaet") == "EST"
                 for messwert in zaehlwerk.get("messwerte") or []
             ),
-            "used_as": REGISTERS[wertetyp].get(zaehlwerk.get("obisCode")),
+            "used_as": _direction(zaehlwerk, wertetyp),
         }
         for zaehlwerk in (data or {}).get("zaehlwerke") or []
     ]
@@ -179,13 +195,16 @@ def bucket_hourly(messwerte: list[dict]) -> list[tuple[datetime, float]]:
 
 
 def parse_price_data(data: list[dict]) -> dict[datetime, float]:
-    """Map hour-start (UTC) -> price_per_kwh from an EPEX Spot 'data' attribute."""
-    prices: dict[datetime, float] = {}
+    """Map hour-start (UTC) -> price_per_kwh from an EPEX Spot 'data' attribute.
+
+    Shorter periods, e.g. quarter-hours, are averaged.
+    """
+    prices: dict[datetime, list[float]] = defaultdict(list)
     for entry in data or []:
         start = datetime.fromisoformat(entry["start_time"]).astimezone(timezone.utc)
         hour = start.replace(minute=0, second=0, microsecond=0)
-        prices[hour] = float(entry["price_per_kwh"])
-    return prices
+        prices[hour].append(float(entry["price_per_kwh"]))
+    return {hour: fmean(values) for hour, values in prices.items()}
 
 
 def history_chunks(start: date, end: date, days: int) -> list[tuple[date, date]]:
