@@ -3,11 +3,15 @@ from zoneinfo import ZoneInfo
 
 from logic import (
     Direction,
+    HourlyPower,
+    PeakPower,
     bucket_hourly,
     describe_registers,
     first_period_start,
     history_chunks,
     hourly_cost,
+    hourly_power,
+    latest_daily_peak,
     latest_daily_reading,
     latest_meter_counter,
     latest_period_end,
@@ -124,6 +128,35 @@ def test_bucket_hourly_sums_quarters_into_hours():
         (_utc(2026, 6, 18, 8), 0.1),
         (_utc(2026, 6, 18, 9), 0.005),
     ]
+
+
+def test_hourly_power():
+    messwerte = [
+        {"messwert": 250, "zeitVon": "2026-06-18T09:00:00.000Z"},
+        {"messwert": 100, "zeitVon": "2026-06-18T08:00:00.000Z"},
+        {"messwert": 900, "zeitVon": "2026-06-18T08:15:00.000Z"},
+        {"messwert": 0, "zeitVon": "2026-06-18T08:30:00.000Z"},
+        {"messwert": 200, "zeitVon": "2026-06-18T08:45:00.000Z"},
+    ]
+    # 900 Wh in a quarter-hour are 3.6 kW. An incomplete hour uses what is there.
+    assert hourly_power(messwerte) == [
+        HourlyPower(_utc(2026, 6, 18, 8), mean=1.2, min=0.0, max=3.6),
+        HourlyPower(_utc(2026, 6, 18, 9), mean=1.0, min=1.0, max=1.0),
+    ]
+    assert hourly_power([]) == []
+
+
+def test_latest_daily_peak_uses_local_days():
+    messwerte = [
+        # 23:45 on 2026-06-17 in Vienna, which is not part of the latest day.
+        {"messwert": 900, "zeitVon": "2026-06-17T21:45:00.000Z"},
+        {"messwert": 500, "zeitVon": "2026-06-17T22:00:00.000Z"},
+        {"messwert": 100, "zeitVon": "2026-06-18T21:45:00.000Z"},
+    ]
+    peak = PeakPower(kw=2.0, start=_utc(2026, 6, 17, 22))
+    assert latest_daily_peak(messwerte, VIENNA) == peak
+    assert latest_daily_peak(messwerte[::-1], VIENNA) == peak
+    assert latest_daily_peak([], VIENNA) is None
 
 
 def test_bucket_hourly_empty():

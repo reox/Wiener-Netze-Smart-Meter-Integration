@@ -104,8 +104,8 @@ all hourly values since the chosen day, fills gaps and corrects the sums. Costs
 are included if a price sensor is set.
 
 **Delete existing statistics** starts from scratch instead. It deletes all energy,
-feed-in and cost statistics of your meters once the new data has been downloaded;
-nothing is deleted for a meter whose download fails. Anything older than the new
+feed-in, power and cost statistics of your meters once the new data has been
+downloaded; nothing is deleted for a meter whose download fails. Anything older than the new
 data is lost for good, and so are costs for which the price sensor no longer has
 prices. Costs are kept if no price sensor is set.
 
@@ -122,8 +122,11 @@ that.
   is not a live value: it is the state at midnight given in the `reading_time`
   attribute. It is not offered on the Energy dashboard, which would count a
   whole day's consumption at the time of the fetch.
-- For meters that feed in (e.g. solar), **Latest daily feed-in** and **Meter
-  reading feed-in** sensors. See [Feed-in](#feed-in-experimental).
+- A **Latest daily peak power** sensor per meter with the highest power (kW) of the
+  latest day. See [Peak power](#peak-power).
+- For meters that feed in (e.g. solar), **Latest daily feed-in**, **Meter reading
+  feed-in** and **Latest daily peak feed-in** sensors. See
+  [Feed-in](#feed-in-experimental).
 - Three diagnostic sensors per meter, which stay available while fetching fails:
   - **Fetch status**: result of the last fetch, see [below](#fetch-status).
   - **Last fetch attempt**: when the integration last started a regular fetch,
@@ -135,6 +138,7 @@ that.
   historical timestamps. On first run the last `BACKFILL_DAYS` (default 30, see
   `const.py`) of history is backfilled, or more if you
   [import older data](#importing-older-data).
+- **Hourly power long-term statistics** per meter, see [Peak power](#peak-power).
 
 Add the hourly statistic on the Energy dashboard under
 **Settings → Dashboards → Energy → Add consumption**, picking
@@ -157,6 +161,21 @@ contain the time of the last successful fetch, and the message, HTTP status and
 time of the last error, also after it is over. If an error occurs while the
 integration loads, e.g. after a restart, there are no sensors; Home Assistant shows
 the reason on the page of the integration instead.
+
+### Peak power
+
+The power is the average of a quarter-hour, calculated from its energy (kWh × 4). A
+kettle that runs for three minutes therefore shows up with about a fifth of its power.
+
+The sensor shows the highest quarter-hour of the latest day, and its `peak_time`
+attribute when that quarter-hour started. For older days, use the statistic
+`wiener_netze_smart_meter:<meter>_hourly_power` (`_hourly_feed_in_power` for feed-in).
+It contains the average, lowest and highest quarter-hour of every hour. To see the
+peak of each day or month, add it to a **Statistics graph** card, select **Max** and
+the period **Day** or **Month**.
+
+After an update from a version without it, the statistic starts with the last 14 days.
+[Import older data](#importing-older-data) to fill in the time before that.
 
 ## Feed-in (experimental)
 
@@ -264,7 +283,8 @@ The call returns when the import is done.
 - The official API has no live values. The data of a day is usually published 2-3
   hours after the following midnight, but it can take longer.
 - Home Assistant long-term statistics are bucketed **hourly**, so sub-hour
-  (15-minute) resolution is not preserved on the Energy dashboard.
+  (15-minute) resolution is not preserved. Only the lowest and highest
+  quarter-hour of each hour are kept, in the [power statistic](#peak-power).
 - If prices were missing for more than 30 days, regular fetches do not fill in the
   costs of the time before. [Import older data](#importing-older-data) for that.
 - If the prices are given for quarter-hours, the hour is calculated with their

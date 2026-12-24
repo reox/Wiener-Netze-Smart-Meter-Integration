@@ -103,7 +103,7 @@
         },
         "data_description": {
           "import_from": "The first day to import. Wiener Netze apparently provides three years at most. If there is no data that far back, everything available is imported.",
-          "delete_existing": "Starts from scratch: deletes all energy, feed-in and cost statistics of your meters, once the new data has been downloaded. Anything older than the new data is lost for good, and so are costs for which the price sensor no longer has prices. Not needed just to fill gaps."
+          "delete_existing": "Starts from scratch: deletes all energy, feed-in, power and cost statistics of your meters, once the new data has been downloaded. Anything older than the new data is lost for good, and so are costs for which the price sensor no longer has prices. Not needed just to fill gaps."
         }
       }
     },

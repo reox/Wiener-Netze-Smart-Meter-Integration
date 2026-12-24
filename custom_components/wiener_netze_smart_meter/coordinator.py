@@ -20,11 +20,11 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import EnergyConverter
+from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -54,13 +54,17 @@ from .const import (
 from .logic import (
     Direction,
     FetchStatus,
+    HourlyPower,
     MeterCounter,
     MeterReading,
+    PeakPower,
     bucket_hourly,
     describe_registers,
     first_period_start,
     history_chunks,
     hourly_cost,
+    hourly_power,
+    latest_daily_peak,
     latest_daily_reading,
     latest_meter_counter,
     latest_period_end,
@@ -81,6 +85,10 @@ _LOGGER = logging.getLogger(__name__)
 ENERGY_STATISTICS = {
     Direction.CONSUMPTION: ("hourly_energy", "hourly energy"),
     Direction.FEED_IN: ("hourly_feed_in", "hourly feed-in"),
+}
+POWER_STATISTICS = {
+    Direction.CONSUMPTION: ("hourly_power", "hourly power"),
+    Direction.FEED_IN: ("hourly_feed_in_power", "hourly feed-in power"),
 }
 
 # Zaehlpunkt -> direction -> latest daily value
@@ -155,6 +163,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self.last_datapoint: dict[str, datetime] = {}
         # Zaehlpunkt -> latest known counter, kept when fetching it fails.
         self.meter_counters: dict[str, dict[Direction, MeterCounter]] = {}
+        # Zaehlpunkt -> highest quarter-hour of the latest day.
+        self.daily_peaks: dict[str, dict[Direction, PeakPower]] = {}
         # Zaehlpunkt -> (value type, direction) of every register seen so far.
         self._registers_seen: dict[str, set[tuple[str, Direction]]] = {}
         # Zaehlpunkt -> anonymous description for the diagnostics download.
@@ -443,6 +453,20 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             unit_class=EnergyConverter.UNIT_CLASS,
         )
 
+    def _power_metadata(
+        self, zaehlpunkt: str, direction: Direction
+    ) -> StatisticMetaData:
+        id_suffix, name_suffix = POWER_STATISTICS[direction]
+        return StatisticMetaData(
+            mean_type=StatisticMeanType.ARITHMETIC,
+            has_sum=False,
+            name=f"Smart meter {zaehlpunkt[-6:]} {name_suffix}",
+            source=DOMAIN,
+            statistic_id=f"{DOMAIN}:{zaehlpunkt.lower()}_{id_suffix}",
+            unit_of_measurement=UnitOfPower.KILO_WATT,
+            unit_class=PowerConverter.UNIT_CLASS,
+        )
+
     def _cost_metadata(self, zaehlpunkt: str) -> StatisticMetaData:
         return StatisticMetaData(
             mean_type=StatisticMeanType.NONE,
@@ -528,6 +552,21 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             [StatisticData(start=start, state=v, sum=s) for start, v, s in rows],
         )
 
+    def _write_power(
+        self, zaehlpunkt: str, direction: Direction, power: list[HourlyPower]
+    ) -> None:
+        """Add or replace hours. Without sums, no other hour depends on them."""
+        if not power:
+            return
+        async_add_external_statistics(
+            self.hass,
+            self._power_metadata(zaehlpunkt, direction),
+            [
+                StatisticData(start=p.start, mean=p.mean, min=p.min, max=p.max)
+                for p in power
+            ],
+        )
+
     # --- incremental imports (every update) ---
 
     async def _import_statistics(
@@ -574,6 +613,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     direction,
                     self.log_name(zaehlpunkt),
                 )
+            self._write_power(zaehlpunkt, direction, hourly_power(messwerte))
+            if peak := latest_daily_peak(messwerte, dt_util.get_default_time_zone()):
+                self.daily_peaks.setdefault(zaehlpunkt, {})[direction] = peak
             if with_cost and direction is Direction.CONSUMPTION and energy:
                 await self._import_cost(zaehlpunkt, energy, revised)
         self._check_days(zaehlpunkt, registers)
@@ -783,6 +825,10 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             direction: await self.hass.async_add_executor_job(bucket_hourly, messwerte)
             for direction, messwerte in registers.items()
         }
+        power = {
+            direction: await self.hass.async_add_executor_job(hourly_power, messwerte)
+            for direction, messwerte in registers.items()
+        }
         new = [
             (self._energy_metadata(zaehlpunkt, direction), values)
             for direction, values in energy.items()
@@ -796,7 +842,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         async with self._statistics_lock:
             if delete_existing:
                 statistic_ids = [
-                    self._energy_metadata(zaehlpunkt, direction)["statistic_id"]
+                    metadata(zaehlpunkt, direction)["statistic_id"]
+                    for metadata in (self._energy_metadata, self._power_metadata)
                     for direction in Direction
                 ]
                 if costs or Direction.CONSUMPTION not in energy:
@@ -808,6 +855,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 self._queued_statistics.update(statistic_ids)
                 for metadata, values in new:
                     self._write_statistics(metadata, rebuild_statistics({}, values))
+            for direction, hours in power.items():
+                self._write_power(zaehlpunkt, direction, hours)
+            if delete_existing:
                 return
             for metadata, values in new:
                 stored = await self._stored_statistics(

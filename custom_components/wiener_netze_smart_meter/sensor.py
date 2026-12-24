@@ -4,7 +4,7 @@ from datetime import datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfEnergy
+from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -12,7 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import WNSmartMeterCoordinator
-from .logic import Direction, FetchStatus, MeterCounter, MeterReading
+from .logic import Direction, FetchStatus, MeterCounter, MeterReading, PeakPower
 
 
 async def async_setup_entry(
@@ -53,6 +53,10 @@ def _sensors(
             MeterReadingSensor(coordinator, zaehlpunkt, direction)
             for direction in coordinator.directions(zaehlpunkt, "METER_READ")
         ),
+        *(
+            DailyPeakSensor(coordinator, zaehlpunkt, direction)
+            for direction in coordinator.directions(zaehlpunkt, "QUARTER_HOUR")
+        ),
     ]
 
 
@@ -76,7 +80,7 @@ class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity)
 
 
 class DirectionSensor(SmartMeterSensor):
-    """An energy sensor that exists for consumption and for feed-in."""
+    """A sensor that exists for consumption and for feed-in."""
 
     # Direction -> (name, unique ID suffix)
     _variants: dict[Direction, tuple[str, str]]
@@ -150,6 +154,33 @@ class MeterReadingSensor(DirectionSensor):
     def extra_state_attributes(self) -> dict[str, datetime]:
         counter = self._counter
         return {"reading_time": dt_util.as_local(counter.as_of)} if counter else {}
+
+
+class DailyPeakSensor(DirectionSensor):
+    # No state_class for the same reason as above: the peak was not at the time of
+    # the fetch. The hourly power statistics are the time-accurate source.
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_suggested_display_precision = 2
+    _variants = {
+        Direction.CONSUMPTION: ("Latest daily peak power", "daily_peak_power"),
+        Direction.FEED_IN: ("Latest daily peak feed-in", "daily_peak_feed_in"),
+    }
+
+    @property
+    def _peak(self) -> PeakPower | None:
+        peaks = self.coordinator.daily_peaks.get(self._zaehlpunkt, {})
+        return peaks.get(self._direction)
+
+    @property
+    def native_value(self) -> float | None:
+        peak = self._peak
+        return peak.kw if peak else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, datetime]:
+        peak = self._peak
+        return {"peak_time": dt_util.as_local(peak.start)} if peak else {}
 
 
 class DiagnosticSensor(SmartMeterSensor):

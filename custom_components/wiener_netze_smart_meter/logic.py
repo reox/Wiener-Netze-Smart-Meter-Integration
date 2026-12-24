@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from enum import StrEnum
 from itertools import pairwise
 from statistics import fmean
@@ -43,6 +43,7 @@ COUNTER_REGISTERS = {
     "1-1:2.8.0": Direction.FEED_IN,
 }
 WATT_HOURS = {"WH": 1, "KWH": 1000}
+QUARTERS_PER_HOUR = 4
 # Value type (wertetyp) -> OBIS codes we understand. Kept separate per type, so
 # that a counter is never mistaken for the energy of an interval.
 REGISTERS = {
@@ -63,6 +64,22 @@ class MeterReading:
 class MeterCounter:
     kwh: float
     as_of: datetime
+
+
+@dataclass
+class PeakPower:
+    kw: float
+    start: datetime
+
+
+@dataclass
+class HourlyPower:
+    """Average power (kW) of the quarter-hours in an hour."""
+
+    start: datetime
+    mean: float
+    min: float
+    max: float
 
 
 def mask_zaehlpunkt(zaehlpunkt: str) -> str:
@@ -196,6 +213,39 @@ def bucket_hourly(messwerte: list[dict]) -> list[tuple[datetime, float]]:
         hour = start.replace(minute=0, second=0, microsecond=0)
         buckets[hour] += m["messwert"] / 1000
     return sorted(buckets.items())
+
+
+def _average_kw(messwert: dict) -> float:
+    """Average power during a quarter-hour value."""
+    return messwert["messwert"] * QUARTERS_PER_HOUR / 1000
+
+
+def hourly_power(messwerte: list[dict]) -> list[HourlyPower]:
+    """Power per hour from quarter-hour values, sorted by time."""
+    buckets: dict[datetime, list[float]] = defaultdict(list)
+    for m in messwerte:
+        start = parse_api_time(m["zeitVon"])
+        hour = start.replace(minute=0, second=0, microsecond=0)
+        buckets[hour].append(_average_kw(m))
+    return [
+        HourlyPower(hour, fmean(values), min(values), max(values))
+        for hour, values in sorted(buckets.items())
+    ]
+
+
+def latest_daily_peak(messwerte: list[dict], time_zone: tzinfo) -> PeakPower | None:
+    """The quarter-hour with the highest power on the latest local day."""
+    peaks = [PeakPower(_average_kw(m), parse_api_time(m["zeitVon"])) for m in messwerte]
+    if not peaks:
+        return None
+
+    def _day(peak: PeakPower) -> date:
+        return peak.start.astimezone(time_zone).date()
+
+    latest = max(_day(peak) for peak in peaks)
+    return max(
+        (peak for peak in peaks if _day(peak) == latest), key=lambda peak: peak.kw
+    )
 
 
 def parse_price_data(data: list[dict]) -> dict[datetime, float]:
