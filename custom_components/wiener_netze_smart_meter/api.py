@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import date, timedelta
+from urllib.parse import urljoin
 
 import requests
 
@@ -51,6 +52,16 @@ class WNAPIRateLimitError(WNAPIRequestError):
     """The API asked us to slow down. Do not send further requests."""
 
 
+class _Session(requests.Session):
+    """Follows redirects on the same host only, as others would get the credentials."""
+
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
+        target = super().get_redirect_target(resp)
+        if target and self.should_strip_auth(resp.url, urljoin(resp.url, target)):
+            return None
+        return target
+
+
 class WNAPIClient:
     def __init__(
         self,
@@ -67,7 +78,7 @@ class WNAPIClient:
         self._max_attempts = max_attempts
         self._retry_delay = retry_delay
         self._timeout = timeout
-        self._session = requests.Session()
+        self._session = _Session()
         self._token: str | None = None
         self._token_expiry = 0.0
 
@@ -115,8 +126,9 @@ class WNAPIClient:
             # settles it; a rejected new token would only be rejected again.
             self._token = None
             response = self._request_with_token(path, params)
-        if response.status_code in (401, 403):
+        if response.status_code == 401:
             self._token = None
+        if response.status_code in (401, 403):
             raise WNAPIAuthenticationError(
                 f"API request rejected (HTTP {response.status_code})",
                 response.status_code,

@@ -2,7 +2,9 @@
 
 import json
 import logging
+import threading
 import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import requests
 
@@ -114,6 +116,57 @@ def test_revoked_cached_token_is_renewed_once():
     client = _logged_in_client(_response(401), _response(200, TOKEN), _response(401))
     assert type(_error(lambda: _daily(client))) is api.WNAPIAuthenticationError
     assert len(client._session.requests) == 3
+
+
+def test_forbidden_request_does_not_cause_another_login():
+    client = _logged_in_client(_response(403), _response(200, {"n": 1}))
+    assert type(_error(lambda: _daily(client))) is api.WNAPIAuthenticationError
+    assert _daily(client) == {"n": 1}
+    assert [method for method, _, _ in client._session.requests] == ["GET", "GET"]
+
+
+def _server(answer):
+    """A server on this computer. answer(path) returns (status, location)."""
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            received.append(self.path)
+            status, location = answer(self.path)
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}", received
+
+
+def test_credentials_are_not_sent_to_other_hosts():
+    other, received = _server(lambda path: (200, None))
+    host, _ = _server(
+        lambda path: {"/same": (302, "/end"), "/end": (200, None)}.get(
+            path, (307, other)
+        )
+    )
+    client = api.WNAPIClient("synthetic-id", "synthetic-secret", "synthetic-key")
+    for method in ("GET", "POST"):
+        response = client._send(method, f"{host}/other", "Test", data={"a": "b"})
+        assert response.status_code == 307
+        assert type(_error(lambda: api._parse_json(response, "Test"))) is (
+            api.WNAPIRequestError
+        )
+    assert received == []
+    assert client._send("GET", f"{host}/same", "Test").status_code == 200
 
 
 def test_client_errors_are_not_retried():
