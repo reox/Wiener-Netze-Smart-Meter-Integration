@@ -63,7 +63,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 raise ServiceValidationError(
                     f"The start date must be in the past, but not before {earliest}"
                 )
-            for coord in list(hass.data[DOMAIN].values()):
+            coordinators = list(hass.data[DOMAIN].values())
+            if any(coord.import_running for coord in coordinators):
+                raise ServiceValidationError("Older data is already being imported")
+            for coord in coordinators:
                 task = coord.async_start_import(von)
                 await asyncio.wait({task})
                 if task.cancelled() or not task.result():

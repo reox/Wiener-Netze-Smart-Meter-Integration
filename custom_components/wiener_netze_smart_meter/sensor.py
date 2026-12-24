@@ -91,6 +91,11 @@ class DirectionSensor(SmartMeterSensor):
         self._attr_name, self._unique_id_suffix = self._variants[direction]
         super().__init__(coordinator, zaehlpunkt)
 
+    @property
+    def available(self) -> bool:
+        result = self.coordinator.fetch_results[self._zaehlpunkt]
+        return super().available and result.failure is None
+
 
 class DailyEnergySensor(DirectionSensor):
     # Informational only: no state_class, so HA does not generate long-term
@@ -170,12 +175,12 @@ class FetchStatusSensor(DiagnosticSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, datetime | int | str | None]:
-        coordinator = self.coordinator
+        result = self.coordinator.fetch_results[self._zaehlpunkt]
         return {
-            "last_successful_fetch": _local(coordinator.last_successful_fetch),
-            "last_error": coordinator.last_error,
-            "last_error_code": coordinator.last_error_code,
-            "last_error_time": _local(coordinator.last_error_time),
+            "last_successful_fetch": _local(result.last_success),
+            "last_error": result.last_error,
+            "last_error_code": result.last_error_code,
+            "last_error_time": _local(result.last_error_time),
         }
 
 

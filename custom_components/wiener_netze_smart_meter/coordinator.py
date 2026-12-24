@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from homeassistant.components import persistent_notification
@@ -55,6 +58,7 @@ from .logic import (
     MeterReading,
     bucket_hourly,
     describe_registers,
+    first_period_start,
     history_chunks,
     hourly_cost,
     latest_daily_reading,
@@ -87,6 +91,44 @@ def earliest_import_start() -> date:
     return dt_util.now().date() - timedelta(days=HISTORY_DAYS)
 
 
+@dataclass
+class FetchResult:
+    """Outcome of the fetches of one meter."""
+
+    # Why the latest fetch failed, or None if it did not.
+    failure: FetchStatus | None = None
+    last_success: datetime | None = None
+    # The latest error, kept after recovering.
+    last_error: str | None = None
+    last_error_code: int | None = None
+    last_error_time: datetime | None = None
+
+
+def _fetch_status(err: WNAPIError) -> FetchStatus:
+    if isinstance(err, WNAPIAuthenticationError):
+        return FetchStatus.CREDENTIALS_REJECTED
+    if isinstance(err, WNAPIRateLimitError):
+        return FetchStatus.RATE_LIMITED
+    if isinstance(err, WNAPIConnectionError):
+        return FetchStatus.NO_CONNECTION
+    return FetchStatus.API_ERROR
+
+
+def _affects_all_meters(err: Exception) -> bool:
+    """Whether requests for other meters are pointless, or would do harm."""
+    return isinstance(err, (WNAPIRateLimitError, WNAPIConnectionError)) or (
+        isinstance(err, WNAPIError) and err.status == 401
+    )
+
+
+def _as_api_error(err: Exception) -> WNAPIError:
+    """Log anything unexpected, most likely a response with unknown content."""
+    if isinstance(err, WNAPIError):
+        return err
+    _LOGGER.error("Unexpected error while processing the data", exc_info=err)
+    return WNAPIRequestError(f"Unexpected error ({type(err).__name__}), see the log")
+
+
 def _row_start(row: dict) -> datetime:
     start = row["start"]
     if isinstance(start, datetime):
@@ -104,12 +146,10 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self.client = client
         self.entry = entry
         self.last_fetch_attempt: datetime | None = None
-        self.last_successful_fetch: datetime | None = None
-        # The latest failure, kept after recovering, and whether it still applies.
-        self.last_error: str | None = None
-        self.last_error_code: int | None = None
-        self.last_error_time: datetime | None = None
-        self._failure: FetchStatus | None = None
+        # Zaehlpunkt -> outcome of its fetches.
+        self.fetch_results: defaultdict[str, FetchResult] = defaultdict(FetchResult)
+        # The API gets one request at a time, also while importing older data.
+        self._api_lock = asyncio.Lock()
         # Zaehlpunkt -> end of the newest measurement period received so far.
         self.last_datapoint: dict[str, datetime] = {}
         # Zaehlpunkt -> latest known counter, kept when fetching it fails.
@@ -128,7 +168,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self._statistics_lock = asyncio.Lock()
         # IDs of statistics that the recorder may not have written yet.
         self._queued_statistics: set[str] = set()
-        # Zaehlpunkte known on the account, even ones with no reading yet.
+        # Zaehlpunkte on the account according to the latest answer.
+        self.meters: list[str] = []
+        # All Zaehlpunkte seen so far, even ones with no reading yet.
         # Sensors are created from this (not self.data) so a listener always
         # registers; otherwise HA never schedules the periodic refresh after
         # a fetch that finds no reading yet (e.g. a brand new meter).
@@ -205,111 +247,154 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self.async_update_listeners()
         try:
             data = await self._async_fetch_and_import()
-            self.last_successful_fetch = self.last_fetch_attempt
-            self._failure = None
-            return data
-        except WNAPIAuthenticationError as err:
-            self._record_failure(FetchStatus.CREDENTIALS_REJECTED, str(err), err.status)
-            # During setup, this stops HA from retrying rejected credentials.
-            # Later on, the next scheduled fetch tries again.
-            raise ConfigEntryError(str(err)) from err
-        except WNAPIError as err:
-            status = FetchStatus.API_ERROR
-            if isinstance(err, WNAPIRateLimitError):
-                status = FetchStatus.RATE_LIMITED
-            elif isinstance(err, WNAPIConnectionError):
-                status = FetchStatus.NO_CONNECTION
-            self._record_failure(status, str(err), err.status)
-            failure = UpdateFailed(str(err))
-            if isinstance(err, WNAPIRateLimitError) and self.data is None:
-                # Set as an attribute since older HA versions do not know it.
-                failure.retry_after = RATE_LIMIT_SETUP_RETRY_SECONDS
-            raise failure from err
         except Exception as err:
-            # Most likely a response with unexpected content.
-            self._record_failure(
-                FetchStatus.API_ERROR,
-                f"Unexpected error ({type(err).__name__}), see the log",
-                None,
-            )
-            raise
+            error = _as_api_error(err)
+            self._record_failure(error, self.known_zaehlpunkte)
+            # As above: HA would not publish that the reason has changed.
+            self.async_update_listeners()
+            raise self._update_error(error) from err
         finally:
             # HA schedules the next refresh right after this returns or raises.
             self._update_schedule()
+        return data
 
-    def _record_failure(
-        self, status: FetchStatus, message: str, code: int | None
-    ) -> None:
-        self._failure = status
-        self.last_error = message
-        self.last_error_code = code
-        self.last_error_time = self.last_fetch_attempt
-        # As above: HA would not publish that the reason has changed.
-        self.async_update_listeners()
+    def _update_error(self, err: WNAPIError) -> Exception:
+        if isinstance(err, WNAPIAuthenticationError):
+            # During setup, this stops HA from retrying rejected credentials.
+            # Later on, the next scheduled fetch tries again.
+            return ConfigEntryError(str(err))
+        failure = UpdateFailed(str(err))
+        if isinstance(err, WNAPIRateLimitError) and self.data is None:
+            # Set as an attribute since older HA versions do not know it.
+            failure.retry_after = RATE_LIMIT_SETUP_RETRY_SECONDS
+        return failure
+
+    def _record_failure(self, err: WNAPIError, meters: Iterable[str]) -> None:
+        for zaehlpunkt in meters:
+            result = self.fetch_results[zaehlpunkt]
+            result.failure = _fetch_status(err)
+            result.last_error = str(err)
+            result.last_error_code = err.status
+            result.last_error_time = self.last_fetch_attempt
 
     def fetch_status(self, zaehlpunkt: str) -> FetchStatus | None:
         """Result of the latest fetch, as of that fetch."""
-        if self._failure is not None:
-            return self._failure
-        if self.last_successful_fetch is None:
-            return None
-        midnight = dt_util.start_of_local_day(
-            dt_util.as_local(self.last_successful_fetch)
-        )
+        result = self.fetch_results[zaehlpunkt]
+        if result.failure is not None or result.last_success is None:
+            return result.failure
+        midnight = dt_util.start_of_local_day(dt_util.as_local(result.last_success))
         newest = self.last_datapoint.get(zaehlpunkt)
         if newest is not None and newest >= midnight:
             return FetchStatus.UP_TO_DATE
         return FetchStatus.WAITING_FOR_DATA
 
+    async def _call_api[*Ts, T](self, call: Callable[[*Ts], T], *args: *Ts) -> T:
+        async with self._api_lock:
+            return await self.hass.async_add_executor_job(call, *args)
+
     async def _async_fetch_and_import(self) -> DailyReadings:
-        data = await self.hass.async_add_executor_job(self._fetch)
-        for zaehlpunkt, readings in data.items():
-            for reading in readings.values():
-                self._record_datapoint(zaehlpunkt, reading.period_end)
-            await self._import_statistics(zaehlpunkt, list(readings))
+        self.meters = await self._call_api(self._fetch_meters)
+        if not self.meters:
+            raise WNAPIRequestError("The API returned no meters", 200)
+        self._record_failure(
+            WNAPIRequestError("The API no longer lists this meter", 200),
+            self.known_zaehlpunkte.difference(self.meters),
+        )
+        self.known_zaehlpunkte.update(self.meters)
+
+        data: DailyReadings = {}
+        errors: list[WNAPIError] = []
+        for zaehlpunkt in self.meters:
+            result = self.fetch_results[zaehlpunkt]
+            try:
+                readings = await self._call_api(self._fetch_meter, zaehlpunkt)
+                for reading in readings.values():
+                    self._record_datapoint(zaehlpunkt, reading.period_end)
+                if readings:
+                    await self._import_statistics(zaehlpunkt, list(readings))
+            except Exception as err:
+                if _affects_all_meters(err):
+                    raise
+                # Do not let one meter hold up the others.
+                error = _as_api_error(err)
+                errors.append(error)
+                if result.failure is None:
+                    _LOGGER.warning(
+                        "Could not fetch the data of %s: %s",
+                        mask_zaehlpunkt(zaehlpunkt),
+                        error,
+                    )
+                self._record_failure(error, [zaehlpunkt])
+                continue
+            result.failure = None
+            result.last_success = self.last_fetch_attempt
+            if readings:
+                data[zaehlpunkt] = readings
+        if len(errors) == len(self.meters):
+            raise errors[0]
         return data
 
-    def _fetch(self) -> DailyReadings:
-        anlagen = self.client.get_anlagendaten()
+    def _fetch_meters(self) -> list[str]:
+        anlagen = self.client.get_anlagendaten() or []
         if isinstance(anlagen, dict):
             anlagen = [anlagen]
 
-        result: DailyReadings = {}
-        found = False
-        for anlage in anlagen or []:
+        meters: list[str] = []
+        for anlage in anlagen:
             zaehlpunkt = anlage.get("zaehlpunktnummer")
-            if not zaehlpunkt:
+            if not zaehlpunkt or zaehlpunkt in meters:
                 continue
-            found = True
-            self.known_zaehlpunkte.add(zaehlpunkt)
+            meters.append(zaehlpunkt)
             installation = anlage.get("anlage") or {}
             self.meter_info.setdefault(zaehlpunkt, {}).update(
                 energy_type=installation.get("sparte"),
                 installation_type=installation.get("typ"),
                 granularity=(anlage.get("idex") or {}).get("granularity"),
             )
-            von, bis = lookback_dates(datetime.now())
-            registers = self._split_registers(
-                zaehlpunkt, "DAY", self.client.get_daily_values(zaehlpunkt, von, bis)
+        return meters
+
+    def _fetch_meter(self, zaehlpunkt: str) -> dict[Direction, MeterReading]:
+        von, bis = lookback_dates(dt_util.now())
+        registers = self._split_registers(
+            zaehlpunkt, "DAY", self.client.get_daily_values(zaehlpunkt, von, bis)
+        )
+        self._fetch_meter_counters(zaehlpunkt)
+        return {
+            direction: latest_daily_reading(messwerte)
+            for direction, messwerte in registers.items()
+        }
+
+    async def _download(
+        self,
+        zaehlpunkt: str,
+        von: date,
+        bis: date,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> dict[Direction, list[dict]]:
+        """Quarter-hour values from von up to, not including, bis."""
+        registers: dict[Direction, list[dict]] = {}
+        chunks = history_chunks(von, bis, HISTORY_CHUNK_DAYS)
+        for number, (start, end) in enumerate(chunks):
+            if on_progress:
+                on_progress(number / len(chunks))
+            chunk = await self._call_api(
+                self._fetch_quarter_hours,
+                zaehlpunkt,
+                start.isoformat(),
+                end.isoformat(),
             )
-            if registers:
-                result[zaehlpunkt] = {
-                    direction: latest_daily_reading(messwerte)
-                    for direction, messwerte in registers.items()
-                }
-            self._fetch_meter_counters(zaehlpunkt)
-        if not found:
-            raise WNAPIRequestError("The API returned no meters", 200)
-        return result
+            for direction, messwerte in chunk.items():
+                registers[direction] = messwerte + registers.get(direction, [])
+        return registers
 
     def _fetch_meter_counters(self, zaehlpunkt: str) -> None:
         self._counter_values.pop(zaehlpunkt, None)
-        von, bis = lookback_dates(datetime.now(), RECHECK_DAYS)
+        von, bis = lookback_dates(dt_util.now(), RECHECK_DAYS)
         try:
             data = self.client.get_meter_readings(zaehlpunkt, von, bis)
-        except WNAPIRateLimitError:
-            raise
         except WNAPIError as err:
+            if isinstance(err, WNAPIRateLimitError) or err.status == 401:
+                raise
             # Not essential, so do not hold up the statistics.
             _LOGGER.warning(
                 "Could not fetch the meter reading for %s: %s",
@@ -438,20 +523,24 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             for direction in directions
         }
         statistic_ids = [data["statistic_id"] for data in metadata.values()]
-        if with_cost:
-            statistic_ids.append(self._cost_metadata(zaehlpunkt)["statistic_id"])
 
-        # One request for everything, reaching back as far as any statistic needs.
+        # Fetched together, reaching back as far as any statistic needs.
         today = dt_util.start_of_local_day()
+        backfill = today - timedelta(days=BACKFILL_DAYS)
         von = today - timedelta(days=RECHECK_DAYS)
         for statistic_id in statistic_ids:
             _, last_start = await self._last_sum(statistic_id)
-            von = min(von, last_start or today - timedelta(days=BACKFILL_DAYS))
-        registers = await self.hass.async_add_executor_job(
-            self._fetch_quarter_hours,
+            von = min(von, last_start or backfill)
+        if with_cost:
+            # Not further back than this: without prices, costs never catch up.
+            _, last_start = await self._last_sum(
+                self._cost_metadata(zaehlpunkt)["statistic_id"]
+            )
+            von = min(von, max(last_start or backfill, backfill))
+        registers = await self._download(
             zaehlpunkt,
-            dt_util.as_local(von).strftime("%Y-%m-%d"),
-            today.strftime("%Y-%m-%d"),
+            max(dt_util.as_local(von).date(), earliest_import_start()),
+            today.date(),
         )
 
         for direction in directions:
@@ -603,30 +692,65 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         return error is None
 
     async def _import_history(self, von: date, delete_existing: bool = False) -> None:
-        chunks = history_chunks(von, dt_util.now().date(), HISTORY_CHUNK_DAYS)
-        meters = list(self.data)
+        meters = self.meters
+        imported = False
+        errors: list[str] = []
         for index, zaehlpunkt in enumerate(meters):
-            _LOGGER.info("Importing older data of %s", mask_zaehlpunkt(zaehlpunkt))
-            registers: dict[Direction, list[dict]] = {}
-            for number, (start, end) in enumerate(chunks):
-                self.import_progress = (index + number / len(chunks)) / len(meters)
-                chunk = await self.hass.async_add_executor_job(
-                    self._fetch_quarter_hours,
-                    zaehlpunkt,
-                    start.isoformat(),
-                    end.isoformat(),
-                )
-                if not any(chunk.values()):
-                    # Going back in time, so there is nothing older either.
-                    break
-                for direction, messwerte in chunk.items():
-                    registers[direction] = messwerte + registers.get(direction, [])
+            name = mask_zaehlpunkt(zaehlpunkt)
 
-            await self._replace_statistics(zaehlpunkt, registers, delete_existing)
-            _LOGGER.info("Imported older data of %s", mask_zaehlpunkt(zaehlpunkt))
+            def _on_progress(part: float, index: int = index) -> None:
+                self.import_progress = (index + part) / len(meters)
+
+            _on_progress(0)
+            try:
+                if await self._import_meter(
+                    zaehlpunkt, von, delete_existing, _on_progress
+                ):
+                    imported = True
+                    _LOGGER.info("Imported older data of %s", name)
+                else:
+                    _LOGGER.warning("There is no data of %s since %s", name, von)
+            except Exception as err:
+                if _affects_all_meters(err):
+                    raise
+                errors.append(f"{name}: {_as_api_error(err)}")
         # Only done, and forgotten, once the recorder has stored everything.
         await get_instance(self.hass).async_block_till_done()
+        if errors:
+            raise WNAPIRequestError(", ".join(errors))
+        if not imported:
+            raise WNAPIRequestError(f"There is no data since {von}")
         self.import_progress = 1.0
+
+    async def _import_meter(
+        self,
+        zaehlpunkt: str,
+        von: date,
+        delete_existing: bool,
+        on_progress: Callable[[float], None],
+    ) -> bool:
+        """Import one meter. Returns whether there was any data."""
+        _LOGGER.info("Importing older data of %s", mask_zaehlpunkt(zaehlpunkt))
+        today = dt_util.now().date()
+        # A single request tells where the data starts. Do not look for the end by
+        # going back until there is no data, as there can be long gaps.
+        start = first_period_start(
+            await self._call_api(
+                self.client.get_daily_values,
+                zaehlpunkt,
+                von.isoformat(),
+                today.isoformat(),
+            )
+        )
+        if start is None:
+            return False
+        registers = await self._download(
+            zaehlpunkt, max(von, dt_util.as_local(start).date()), today, on_progress
+        )
+        if not registers:
+            return False
+        await self._replace_statistics(zaehlpunkt, registers, delete_existing)
+        return True
 
     async def _replace_statistics(
         self,
@@ -635,16 +759,17 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         delete_existing: bool,
     ) -> None:
         """Write the values with clean cumulative sums."""
-        new = [
-            (self._energy_metadata(zaehlpunkt, direction), bucket_hourly(messwerte))
+        # Years of data take long enough to block the event loop noticeably.
+        energy = {
+            direction: await self.hass.async_add_executor_job(bucket_hourly, messwerte)
             for direction, messwerte in registers.items()
-            if messwerte
+        }
+        new = [
+            (self._energy_metadata(zaehlpunkt, direction), values)
+            for direction, values in energy.items()
         ]
-        if not new:
-            # Also keeps the existing statistics if there is nothing to replace them.
-            return
         costs = await self._older_costs(
-            zaehlpunkt, bucket_hourly(registers.get(Direction.CONSUMPTION, []))
+            zaehlpunkt, energy.get(Direction.CONSUMPTION, [])
         )
         if costs:
             new.append((self._cost_metadata(zaehlpunkt), costs))
@@ -655,7 +780,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     self._energy_metadata(zaehlpunkt, direction)["statistic_id"]
                     for direction in Direction
                 ]
-                if costs or not registers.get(Direction.CONSUMPTION):
+                if costs or Direction.CONSUMPTION not in energy:
                     # Otherwise, keep costs that cannot be calculated again.
                     statistic_ids.append(self._cost_metadata(zaehlpunkt)["statistic_id"])
                 # The recorder works in order. There is no await before the new
