@@ -65,6 +65,16 @@ Home Assistant 2026.12 or newer is required.
 4. Leave **Import older data** checked to import everything since the chosen day,
    by default the first day with data. Otherwise only the last 30 days are imported.
 
+If your credentials are rejected later, a message appears under **Settings →
+Repairs**. Home Assistant calls this "Authentication expired", but the credentials
+have no known expiry date, and the problem may also be on the side of Wiener Netze.
+Check first whether you can still sign in to their portals. If your credentials have
+changed, click the message to enter the new ones. If not, reload the integration later
+(**⋮ → Reload**); the message disappears once the login works again.
+
+You can also change them at any time: open the integration's page and choose
+**⋮ → Reconfigure**. Your statistics and settings are kept.
+
 ## Importing older data
 
 The import runs in the background, and a dialog shows its progress. You can close
@@ -80,9 +90,9 @@ are included if a price sensor is set.
 
 **Delete existing statistics** starts from scratch instead. It deletes all energy,
 feed-in and cost statistics of your meters once the new data has been downloaded;
-if the download fails, nothing is deleted. Anything older than the new data is
-lost for good, and so are costs for which the price sensor no longer has prices.
-Costs are kept if no price sensor is set.
+nothing is deleted for a meter whose download fails. Anything older than the new
+data is lost for good, and so are costs for which the price sensor no longer has
+prices. Costs are kept if no price sensor is set.
 
 If you used version 0.3.5 or older, import the older data once: the full import of
 those versions skipped one day in every 90. You do not have to delete anything for
@@ -126,7 +136,8 @@ Add the hourly statistic on the Energy dashboard under
 | API error (`api_error`) | The API reported an error or sent an unexpected answer |
 | No connection (`no_connection`) | The API could not be reached or did not answer in time |
 
-The state is that of the last fetch and changes with the next one. The attributes
+The state is that of the last fetch and changes with the next one. Each meter has
+its own state: an error of one meter does not keep the others from being updated. The attributes
 contain the time of the last successful fetch, and the message, HTTP status and
 time of the last error, also after it is over. If an error occurs while the
 integration loads, e.g. after a restart, there are no sensors; Home Assistant shows
@@ -145,7 +156,7 @@ Consumption and feed-in are told apart by the OBIS code of each register:
 | Quarter-hour and daily values | `1-1:1.9.0` | `1-1:2.9.0` |
 | Meter reading | `1-1:1.8.0` | `1-1:2.8.0` |
 
-Registers with other codes are ignored and reported once in the log.
+Registers with other codes, or units other than Wh and kWh, are ignored and reported once in the log.
 
 This has not been tested with a real feed-in meter yet. If you have one, please
 open an issue and say whether it works. Attach the file from **Settings → Devices
@@ -223,9 +234,12 @@ The call returns when the import is done.
 ## Notes & limitations
 
 - To avoid getting blocked, only connection problems and server errors are
-  retried, at most twice per request. If your credentials are rejected while the
-  integration loads, it stays stopped until you reload it. When rate limited, it
-  waits for the next scheduled fetch.
+  retried, at most twice per request. When rate limited, the integration waits for
+  the next scheduled fetch.
+- If your credentials are rejected, a message under **Settings → Repairs** asks for
+  new ones. While running, the integration still tries again at the next scheduled
+  fetch, and the message disappears if they work again. If they are rejected while it
+  loads, it stays stopped until you enter working ones or reload it.
 - The integration's log messages only contain the last four digits of the meter
   number (`zaehlpunkt`). Statistic IDs, unique IDs and debug logs of other
   components can still contain all of it, so check before posting them.
@@ -233,6 +247,10 @@ The call returns when the import is done.
   hours after the following midnight, but it can take longer.
 - Home Assistant long-term statistics are bucketed **hourly**, so sub-hour
   (15-minute) resolution is not preserved on the Energy dashboard.
+- If prices were missing for more than 30 days, regular fetches do not fill in the
+  costs of the time before. [Import older data](#importing-older-data) for that.
+- If the prices are given for quarter-hours, the hour is calculated with their
+  average.
 - Cost backfill only reaches as far back as your price integration retained its
   hourly price statistics.
 

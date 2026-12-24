@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
@@ -27,7 +28,13 @@ from homeassistant.helpers.selector import (
 
 from homeassistant.util import dt as dt_util
 
-from .api import WNAPIAuthenticationError, WNAPIClient, WNAPIError
+from .api import (
+    WNAPIAuthenticationError,
+    WNAPIClient,
+    WNAPIConnectionError,
+    WNAPIError,
+    WNAPIRateLimitError,
+)
 from .const import (
     CONF_API_KEY,
     CONF_CLIENT_ID,
@@ -55,6 +62,21 @@ CREDENTIAL_URLS = {
     "api_key_url": "https://api-portal.wienerstadtwerke.at/portal/applications",
 }
 
+CREDENTIALS_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_CLIENT_ID): str,
+        vol.Required(CONF_CLIENT_SECRET): str,
+        vol.Required(CONF_API_KEY): str,
+    }
+)
+
+ERROR_KEYS: dict[type[WNAPIError], str] = {
+    WNAPIAuthenticationError: "invalid_auth",
+    WNAPIRateLimitError: "rate_limited",
+    WNAPIConnectionError: "cannot_connect",
+    WNAPIError: "api_error",
+}
+
 
 def _import_from_field(earliest: date) -> dict[vol.Marker, Any]:
     return {
@@ -71,7 +93,9 @@ def _check_import_from(day: str, earliest: date) -> dict[str, str]:
     return {}
 
 
-def _test_connection(credentials: dict[str, str]) -> tuple[int, date | None]:
+def _test_connection(
+    credentials: dict[str, str], find_first_day: bool
+) -> tuple[int, date | None]:
     """Number of meters, and the first day with data if it can be determined."""
     client = WNAPIClient(
         client_id=credentials[CONF_CLIENT_ID],
@@ -82,6 +106,8 @@ def _test_connection(credentials: dict[str, str]) -> tuple[int, date | None]:
     if isinstance(anlagen, dict):
         anlagen = [anlagen]
     zaehlpunkte = [a["zaehlpunktnummer"] for a in anlagen if a.get("zaehlpunktnummer")]
+    if not find_first_day:
+        return len(zaehlpunkte), None
 
     von, bis = lookback_dates(dt_util.now(), HISTORY_DAYS)
     starts = []
@@ -116,33 +142,69 @@ class WNSmartMeterConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             self._async_abort_entries_match({CONF_CLIENT_ID: user_input[CONF_CLIENT_ID]})
-            try:
-                self._meters, self._first_day = await self.hass.async_add_executor_job(
-                    _test_connection, user_input
-                )
-            except WNAPIAuthenticationError:
-                errors["base"] = "invalid_auth"
-            except Exception:  # noqa: BLE001
-                errors["base"] = "cannot_connect"
+            if error := await self._async_test(user_input):
+                errors["base"] = error
             else:
-                if self._meters:
-                    self._credentials = user_input
-                    return await self.async_step_history()
-                errors["base"] = "no_meters"
+                self._credentials = user_input
+                return await self.async_step_history()
+        return self._show_credentials_form("user", user_input, errors)
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_CLIENT_ID): str,
-                vol.Required(CONF_CLIENT_SECRET): str,
-                vol.Required(CONF_API_KEY): str,
-            }
-        )
+    async def _async_test(
+        self, credentials: dict[str, str], *, find_first_day: bool = True
+    ) -> str | None:
+        """Test the credentials. Returns the key of the error, if any."""
+        try:
+            self._meters, self._first_day = await self.hass.async_add_executor_job(
+                _test_connection, credentials, find_first_day
+            )
+        except WNAPIError as err:
+            _LOGGER.warning("The connection test failed: %s", err)
+            return next(key for kind, key in ERROR_KEYS.items() if isinstance(err, kind))
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Unexpected error during the connection test")
+            return "api_error"
+        return None if self._meters else "no_meters"
+
+    def _show_credentials_form(
+        self, step_id: str, values: Mapping[str, Any] | None, errors: dict[str, str]
+    ) -> FlowResult:
         return self.async_show_form(
-            step_id="user",
-            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(CREDENTIALS_SCHEMA, values),
             errors=errors,
             description_placeholders=CREDENTIAL_URLS,
         )
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
+        """Started by Home Assistant when the credentials are rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        return await self._async_change_credentials(
+            "reauth_confirm", self._get_reauth_entry(), user_input
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Started by the user to change the credentials."""
+        return await self._async_change_credentials(
+            "reconfigure", self._get_reconfigure_entry(), user_input
+        )
+
+    async def _async_change_credentials(
+        self, step_id: str, entry: ConfigEntry, user_input: dict[str, Any] | None
+    ) -> FlowResult:
+        if user_input is None:
+            # Do not send the stored secrets to the browser.
+            known = {CONF_CLIENT_ID: entry.data[CONF_CLIENT_ID]}
+            return self._show_credentials_form(step_id, known, {})
+        self._async_abort_entries_match({CONF_CLIENT_ID: user_input[CONF_CLIENT_ID]})
+        if error := await self._async_test(user_input, find_first_day=False):
+            return self._show_credentials_form(step_id, user_input, {"base": error})
+        return self.async_update_reload_and_abort(entry, data_updates=user_input)
 
     async def async_step_history(
         self, user_input: dict[str, Any] | None = None

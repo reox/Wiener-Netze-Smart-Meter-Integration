@@ -26,6 +26,34 @@
           "import_history": "Runs in the background after setup and takes a few minutes at most. The last 30 days are always imported.",
           "import_from": "The first day to import. Wiener Netze provides three years at most."
         }
+      },
+      "reauth_confirm": {
+        "title": "Authentication failed",
+        "description": "Wiener Netze rejected your credentials. The problem may be on their side, so check first whether you can sign in to the [Smart Meter Business portal]({credentials_url}) and the [API portal]({api_key_url}), and whether your credentials there are still the same.\n\nIf nothing has changed, close this dialog and reload the integration later. Otherwise, enter the new credentials below. Your statistics and settings are kept.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret",
+          "api_key": "API key"
+        },
+        "data_description": {
+          "client_id": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "client_secret": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "api_key": "Found in the details of your [application in the API portal]({api_key_url})."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the credentials",
+        "description": "Your statistics and settings are kept.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret",
+          "api_key": "API key"
+        },
+        "data_description": {
+          "client_id": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "client_secret": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "api_key": "Found in the details of your [application in the API portal]({api_key_url})."
+        }
       }
     },
     "error": {
@@ -33,10 +61,14 @@
       "cannot_connect": "Could not connect to the Wiener Netze API.",
       "not_in_past": "Choose a day in the past.",
       "no_meters": "The credentials work, but no meters were found. Check that your application is connected to your Smart Meter Portal user.",
-      "too_early": "No data is available that far back. Choose {earliest} or later."
+      "too_early": "No data is available that far back. Choose {earliest} or later.",
+      "rate_limited": "Wiener Netze is rejecting requests because there were too many. Try again later.",
+      "api_error": "The Wiener Netze API reported an error. See the log for details."
     },
     "abort": {
-      "already_configured": "This account is already configured."
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "The credentials work and have been saved.",
+      "reconfigure_successful": "The credentials work and have been saved."
     }
   },
   "options": {

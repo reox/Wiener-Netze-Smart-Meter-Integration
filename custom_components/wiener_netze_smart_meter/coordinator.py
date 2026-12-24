@@ -19,10 +19,10 @@ from homeassistant.components.recorder.statistics import (
     get_last_statistics,
     statistics_during_period,
 )
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -257,12 +257,19 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         finally:
             # HA schedules the next refresh right after this returns or raises.
             self._update_schedule()
+        for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
+            # The credentials work again.
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
         return data
 
     def _update_error(self, err: WNAPIError) -> Exception:
         if isinstance(err, WNAPIAuthenticationError):
-            # During setup, this stops HA from retrying rejected credentials.
-            # Later on, the next scheduled fetch tries again.
+            if self.data is None:
+                # HA asks for new credentials and does not retry the setup.
+                return ConfigEntryAuthFailed(str(err))
+            # Ask here, as HA would stop fetching with the exception above. The next
+            # scheduled fetch tries again, in case the problem is only temporary.
+            self.entry.async_start_reauth(self.hass)
             return ConfigEntryError(str(err))
         if isinstance(err, WNAPIRateLimitError) and self.data is None:
             return UpdateFailed(str(err), retry_after=RATE_LIMIT_SETUP_RETRY_SECONDS)
