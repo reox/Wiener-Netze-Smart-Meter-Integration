@@ -1,6 +1,7 @@
 {
   "domain": "wiener_netze_smart_meter",
   "name": "Wiener Netze Smart Meter",
+  "categories": ["energy.meters_monitoring"],
   "codeowners": ["@reox"],
   "config_flow": true,
   "dependencies": ["recorder"],
