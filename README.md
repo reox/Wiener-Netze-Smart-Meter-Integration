@@ -1,8 +1,7 @@
 # Wiener Netze Smart Meter — Home Assistant Integration
 
-A [HACS](https://hacs.xyz/) custom integration that brings your **Wiener Netze**
-smart meter data into Home Assistant using the **official** Wiener Netze Smart
-Meter API.
+A custom integration that brings your **Wiener Netze** smart meter data into Home
+Assistant using the **official** Wiener Netze Smart Meter API.
 
 It bundles an API client based on
 [tschoerk's `wiener-netze-smart-meter-api`](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API),
@@ -39,8 +38,9 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
    [application](https://api-portal.wienerstadtwerke.at/portal/applications).
 4. Write an e-mail to the
    [Smart Meter Portal Support](mailto:support.sm-portal@wienit.at) to connect
-   the application with your Smart Meter Portal user. It usually takes **1–2
-   weeks** to get a response.
+   the application with your Smart Meter Portal user. The Developer Portal
+   provides a template for this e-mail. It usually takes **1–2 weeks** to get a
+   response.
 5. Afterwards the **client ID** and **client secret** can be found in the
    [settings](https://smartmeter-business.wienernetze.at/einstellungen) of the
    Smart Meter Business portal.
@@ -49,14 +49,29 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 
 Home Assistant 2026.12 or newer is required.
 
-1. In HACS, open the menu (⋮) → **Custom repositories**.
-2. Add `https://github.com/KrOnAsK/Wiener-Netze-Smart-Meter-Integration` with category **Integration**.
+The integration is installed as a custom repository from the
+[Marketplace](https://www.home-assistant.io/integrations/marketplace/), which replaces
+HACS in Home Assistant. Custom repositories need a GitHub account: the Marketplace asks
+you to connect it when you add the first one.
+
+1. Add the repository to the Marketplace with this button:
+
+   [![Open this integration in the Marketplace of your Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=reox&repository=Wiener-Netze-Smart-Meter-Integration&category=integration)
+
+   Or do it by hand: go to **Settings → Marketplace**, choose **Add from link** and enter
+   `https://github.com/reox/Wiener-Netze-Smart-Meter-Integration`. If you are asked for
+   the type, choose **Integration**.
+2. If you had to connect GitHub first, click the button again afterwards.
 3. Install **Wiener Netze Smart Meter**, then restart Home Assistant.
 
 ## Configuration
 
-1. Go to **Settings → Devices & Services → Add Integration**, search for
-   **Wiener Netze Smart Meter**.
+1. After the restart, start the setup with this button:
+
+   [![Start setting up this integration in your Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=wiener_netze_smart_meter)
+
+   Or do it by hand: go to **Settings → Devices & Services → Add Integration** and
+   search for **Wiener Netze Smart Meter**.
 2. Enter your **client ID**, **client secret**, and **API key**. No YAML
    editing is required. Home Assistant stores them unencrypted in its `.storage`
    folder, so protect access to your configuration folder and backups.
@@ -81,8 +96,8 @@ The import runs in the background, and a dialog shows its progress. You can clos
 it: the import continues, and starts again if Home Assistant is restarted before
 it is done. Open **Configure** to see the progress again.
 
-Wiener Netze only provides the data of the last three years, so an import cannot
-start earlier.
+Wiener Netze apparently only provides the data of the last three years, so an import
+cannot start earlier.
 
 To import older data later, open **Configure → Import older data**. This replaces
 all hourly values since the chosen day, fills gaps and corrects the sums. Costs
@@ -259,6 +274,8 @@ The call returns when the import is done.
 
 ## Credits & License
 
+- Original Home Assistant integration by
+  [KrOnAsK](https://github.com/KrOnAsK/Wiener-Netze-Smart-Meter-Integration).
 - Original API client and credential instructions by
   [tschoerk](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API).
 - Distributed under the [MIT](https://spdx.org/licenses/MIT.html) license.

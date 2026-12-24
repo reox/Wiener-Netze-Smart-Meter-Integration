@@ -37,8 +37,9 @@ CONF_IMPORT_HISTORY = "import_history"
 CONF_IMPORT_FROM = "import_from"
 CONF_DELETE_EXISTING = "delete_existing"
 
-# The API provides three years at most (checked in December 2026), so this is both
-# the default and the limit of an import. Below it: days per request.
+# The API seems to provide three years at most (tried in December 2026, but not
+# documented), so this is both the default and the limit of an import. Below it: days
+# per request.
 HISTORY_DAYS = 3 * 365
 HISTORY_CHUNK_DAYS = 90
 

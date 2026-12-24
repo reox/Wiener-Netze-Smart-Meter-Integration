@@ -1,7 +1,7 @@
 {
   "domain": "wiener_netze_smart_meter",
   "name": "Wiener Netze Smart Meter",
-  "codeowners": ["@KrOnAsK"],
+  "codeowners": ["@reox"],
   "config_flow": true,
   "dependencies": ["recorder"],
   "documentation": "https://github.com/reox/Wiener-Netze-Smart-Meter-Integration",
