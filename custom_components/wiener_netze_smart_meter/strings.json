@@ -87,5 +87,20 @@
       "import_failed": "The import did not finish. See the notifications and the log for details.",
       "not_loaded": "The integration is not loaded. Check its status first."
     }
+  },
+  "entity": {
+    "sensor": {
+      "fetch_status": {
+        "name": "Fetch status",
+        "state": {
+          "up_to_date": "Up to date",
+          "waiting_for_data": "Waiting for data",
+          "credentials_rejected": "Credentials rejected",
+          "rate_limited": "Rate limited",
+          "api_error": "API error",
+          "no_connection": "No connection"
+        }
+      }
+    }
   }
 }

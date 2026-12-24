@@ -27,8 +27,10 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import (
     WNAPIAuthenticationError,
     WNAPIClient,
+    WNAPIConnectionError,
     WNAPIError,
     WNAPIRateLimitError,
+    WNAPIRequestError,
 )
 from .const import (
     BACKFILL_DAYS,
@@ -48,6 +50,7 @@ from .const import (
 )
 from .logic import (
     Direction,
+    FetchStatus,
     MeterCounter,
     MeterReading,
     bucket_hourly,
@@ -101,6 +104,12 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self.client = client
         self.entry = entry
         self.last_fetch_attempt: datetime | None = None
+        self.last_successful_fetch: datetime | None = None
+        # The latest failure, kept after recovering, and whether it still applies.
+        self.last_error: str | None = None
+        self.last_error_code: int | None = None
+        self.last_error_time: datetime | None = None
+        self._failure: FetchStatus | None = None
         # Zaehlpunkt -> end of the newest measurement period received so far.
         self.last_datapoint: dict[str, datetime] = {}
         # Zaehlpunkt -> latest known counter, kept when fetching it fails.
@@ -192,20 +201,62 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         # attempt now rather than relying on the outcome.
         self.async_update_listeners()
         try:
-            return await self._async_fetch_and_import()
+            data = await self._async_fetch_and_import()
+            self.last_successful_fetch = self.last_fetch_attempt
+            self._failure = None
+            return data
         except WNAPIAuthenticationError as err:
+            self._record_failure(FetchStatus.CREDENTIALS_REJECTED, str(err), err.status)
             # During setup, this stops HA from retrying rejected credentials.
             # Later on, the next scheduled fetch tries again.
             raise ConfigEntryError(str(err)) from err
         except WNAPIError as err:
+            status = FetchStatus.API_ERROR
+            if isinstance(err, WNAPIRateLimitError):
+                status = FetchStatus.RATE_LIMITED
+            elif isinstance(err, WNAPIConnectionError):
+                status = FetchStatus.NO_CONNECTION
+            self._record_failure(status, str(err), err.status)
             failure = UpdateFailed(str(err))
             if isinstance(err, WNAPIRateLimitError) and self.data is None:
                 # Set as an attribute since older HA versions do not know it.
                 failure.retry_after = RATE_LIMIT_SETUP_RETRY_SECONDS
             raise failure from err
+        except Exception as err:
+            # Most likely a response with unexpected content.
+            self._record_failure(
+                FetchStatus.API_ERROR,
+                f"Unexpected error ({type(err).__name__}), see the log",
+                None,
+            )
+            raise
         finally:
             # HA schedules the next refresh right after this returns or raises.
             self._update_schedule()
+
+    def _record_failure(
+        self, status: FetchStatus, message: str, code: int | None
+    ) -> None:
+        self._failure = status
+        self.last_error = message
+        self.last_error_code = code
+        self.last_error_time = self.last_fetch_attempt
+        # As above: HA would not publish that the reason has changed.
+        self.async_update_listeners()
+
+    def fetch_status(self, zaehlpunkt: str) -> FetchStatus | None:
+        """Result of the latest fetch, as of that fetch."""
+        if self._failure is not None:
+            return self._failure
+        if self.last_successful_fetch is None:
+            return None
+        midnight = dt_util.start_of_local_day(
+            dt_util.as_local(self.last_successful_fetch)
+        )
+        newest = self.last_datapoint.get(zaehlpunkt)
+        if newest is not None and newest >= midnight:
+            return FetchStatus.UP_TO_DATE
+        return FetchStatus.WAITING_FOR_DATA
 
     async def _async_fetch_and_import(self) -> DailyReadings:
         data = await self.hass.async_add_executor_job(self._fetch)
@@ -221,10 +272,12 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             anlagen = [anlagen]
 
         result: DailyReadings = {}
+        found = False
         for anlage in anlagen or []:
             zaehlpunkt = anlage.get("zaehlpunktnummer")
             if not zaehlpunkt:
                 continue
+            found = True
             self.known_zaehlpunkte.add(zaehlpunkt)
             installation = anlage.get("anlage") or {}
             self.meter_info.setdefault(zaehlpunkt, {}).update(
@@ -242,6 +295,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     for direction, messwerte in registers.items()
                 }
             self._fetch_meter_counters(zaehlpunkt)
+        if not found:
+            raise WNAPIRequestError("The API returned no meters", 200)
         return result
 
     def _fetch_meter_counters(self, zaehlpunkt: str) -> None:

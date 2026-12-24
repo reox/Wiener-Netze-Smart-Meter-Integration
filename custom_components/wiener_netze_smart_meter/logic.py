@@ -24,6 +24,15 @@ class Direction(StrEnum):
     FEED_IN = "feed_in"
 
 
+class FetchStatus(StrEnum):
+    UP_TO_DATE = "up_to_date"
+    WAITING_FOR_DATA = "waiting_for_data"
+    CREDENTIALS_REJECTED = "credentials_rejected"
+    RATE_LIMITED = "rate_limited"
+    API_ERROR = "api_error"
+    NO_CONNECTION = "no_connection"
+
+
 INTERVAL_REGISTERS = {
     "1-1:1.9.0": Direction.CONSUMPTION,
     "1-1:2.9.0": Direction.FEED_IN,

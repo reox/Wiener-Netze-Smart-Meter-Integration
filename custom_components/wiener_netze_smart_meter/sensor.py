@@ -12,7 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import WNSmartMeterCoordinator
-from .logic import Direction, MeterCounter, MeterReading
+from .logic import Direction, FetchStatus, MeterCounter, MeterReading
 
 
 async def async_setup_entry(
@@ -44,6 +44,7 @@ def _sensors(
     return [
         LastFetchAttemptSensor(coordinator, zaehlpunkt),
         LastDatapointSensor(coordinator, zaehlpunkt),
+        FetchStatusSensor(coordinator, zaehlpunkt),
         *(
             DailyEnergySensor(coordinator, zaehlpunkt, direction)
             for direction in coordinator.directions(zaehlpunkt, "DAY")
@@ -53,6 +54,10 @@ def _sensors(
             for direction in coordinator.directions(zaehlpunkt, "METER_READ")
         ),
     ]
+
+
+def _local(time: datetime | None) -> datetime | None:
+    return dt_util.as_local(time) if time else None
 
 
 class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity):
@@ -142,8 +147,7 @@ class MeterReadingSensor(DirectionSensor):
         return {"reading_time": dt_util.as_local(counter.as_of)} if counter else {}
 
 
-class FetchStatusSensor(SmartMeterSensor):
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
+class DiagnosticSensor(SmartMeterSensor):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
@@ -152,7 +156,31 @@ class FetchStatusSensor(SmartMeterSensor):
         return True
 
 
-class LastFetchAttemptSensor(FetchStatusSensor):
+class FetchStatusSensor(DiagnosticSensor):
+    # The name and the names of the states are in the translations.
+    _attr_translation_key = "fetch_status"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [status.value for status in FetchStatus]
+    _attr_icon = "mdi:cloud-sync-outline"
+    _unique_id_suffix = "fetch_status"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.fetch_status(self._zaehlpunkt)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, datetime | int | str | None]:
+        coordinator = self.coordinator
+        return {
+            "last_successful_fetch": _local(coordinator.last_successful_fetch),
+            "last_error": coordinator.last_error,
+            "last_error_code": coordinator.last_error_code,
+            "last_error_time": _local(coordinator.last_error_time),
+        }
+
+
+class LastFetchAttemptSensor(DiagnosticSensor):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_name = "Last fetch attempt"
     _unique_id_suffix = "last_fetch_attempt"
 
@@ -161,7 +189,8 @@ class LastFetchAttemptSensor(FetchStatusSensor):
         return self.coordinator.last_fetch_attempt
 
 
-class LastDatapointSensor(FetchStatusSensor):
+class LastDatapointSensor(DiagnosticSensor):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_name = "Last datapoint"
     _unique_id_suffix = "last_datapoint"
 

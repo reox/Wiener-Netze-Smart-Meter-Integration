@@ -22,14 +22,17 @@ _LOGGER = logging.getLogger(__name__)
 TOKEN_URL = "https://log.wien/auth/realms/logwien/protocol/openid-connect/token"
 BASE_URL = "https://api.wstw.at/gateway/WN_SMART_METER_API/1.0/"
 
-# Range requested when no start date is given.
-
 # Renew the token this many seconds before it expires.
 TOKEN_EXPIRY_MARGIN = 10
 
 
 class WNAPIError(Exception):
     """Base class for all errors raised by WNAPIClient."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        # HTTP status of the response, if there was one.
+        self.status = status
 
 
 class WNAPIAuthenticationError(WNAPIError):
@@ -38,6 +41,10 @@ class WNAPIAuthenticationError(WNAPIError):
 
 class WNAPIRequestError(WNAPIError):
     """A request failed for a reason other than authentication."""
+
+
+class WNAPIConnectionError(WNAPIRequestError):
+    """The API could not be reached or did not answer in time."""
 
 
 class WNAPIRateLimitError(WNAPIRequestError):
@@ -111,7 +118,8 @@ class WNAPIClient:
         if response.status_code in (401, 403):
             self._token = None
             raise WNAPIAuthenticationError(
-                f"API request rejected (HTTP {response.status_code})"
+                f"API request rejected (HTTP {response.status_code})",
+                response.status_code,
             )
         return _parse_json(response, "API request")
 
@@ -147,11 +155,13 @@ class WNAPIClient:
         # OAuth reports bad client credentials as either 400 or 401.
         if response.status_code in (400, 401, 403):
             raise WNAPIAuthenticationError(
-                f"Login rejected (HTTP {response.status_code})"
+                f"Login rejected (HTTP {response.status_code})", response.status_code
             )
         data = _parse_json(response, "Login")
         if not isinstance(data, dict) or not data.get("access_token"):
-            raise WNAPIRequestError("Login returned no access token")
+            raise WNAPIRequestError(
+                "Login returned no access token", response.status_code
+            )
         self._token = data["access_token"]
         self._token_expiry = (
             time.time() + data.get("expires_in", 300) - TOKEN_EXPIRY_MARGIN
@@ -195,16 +205,21 @@ class WNAPIClient:
             time.sleep(delay)
         # Raised outside the except blocks so that requests' exception, which
         # contains the URL, is not attached to the traceback.
-        raise WNAPIRequestError(f"{description} failed ({problem})")
+        message = f"{description} failed ({problem})"
+        if response is None:
+            raise WNAPIConnectionError(message)
+        raise WNAPIRequestError(message, response.status_code)
 
 
 def _parse_json(response: requests.Response, description: str) -> dict | list | None:
     if response.status_code == 429:
-        raise WNAPIRateLimitError(f"{description} was rate limited (HTTP 429)")
+        raise WNAPIRateLimitError(f"{description} was rate limited (HTTP 429)", 429)
     if response.status_code != 200:
-        raise WNAPIRequestError(f"{description} failed (HTTP {response.status_code})")
+        raise WNAPIRequestError(
+            f"{description} failed (HTTP {response.status_code})", response.status_code
+        )
     try:
         return response.json()
     except ValueError:
         pass
-    raise WNAPIRequestError(f"{description} returned invalid JSON")
+    raise WNAPIRequestError(f"{description} returned invalid JSON", 200)

@@ -171,6 +171,19 @@ def test_errors_and_logs_do_not_contain_zaehlpunkt():
     assert not any(ZAEHLPUNKT in message for message in messages)
 
 
+def test_errors_know_the_status():
+    for response, error, status in (
+        (_response(400), api.WNAPIRequestError, 400),
+        (_response(403), api.WNAPIAuthenticationError, 403),
+        (_response(429), api.WNAPIRateLimitError, 429),
+        (_response(503), api.WNAPIRequestError, 503),
+        (requests.ConnectionError(), api.WNAPIConnectionError, None),
+        (requests.Timeout(), api.WNAPIConnectionError, None),
+    ):
+        err = _error(lambda: _daily(_logged_in_client(*[response] * 3)))
+        assert (type(err), err.status) == (error, status)
+
+
 def test_invalid_json():
     broken = _response(200)
     broken._content = b"<html>"

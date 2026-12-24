@@ -98,8 +98,8 @@ that.
   whole day's consumption at the time of the fetch.
 - For meters that feed in (e.g. solar), **Latest daily feed-in** and **Meter
   reading feed-in** sensors. See [Feed-in](#feed-in-experimental).
-- Two diagnostic timestamp sensors per meter, which stay available while
-  fetching fails:
+- Three diagnostic sensors per meter, which stay available while fetching fails:
+  - **Fetch status**: result of the last fetch, see [below](#fetch-status).
   - **Last fetch attempt**: when the integration last started a regular fetch,
     whether or not it succeeded.
   - **Last datapoint**: end of the newest measurement received, i.e. how far
@@ -113,6 +113,23 @@ that.
 Add the hourly statistic on the Energy dashboard under
 **Settings → Dashboards → Energy → Add consumption**, picking
 `wiener_netze_smart_meter:<meter>_hourly_energy`.
+
+### Fetch status
+
+| State | Meaning |
+|---|---|
+| Up to date (`up_to_date`) | The data of yesterday has arrived |
+| Waiting for data (`waiting_for_data`) | The API works, but has no data of yesterday yet |
+| Credentials rejected (`credentials_rejected`) | The login or the API key was refused |
+| Rate limited (`rate_limited`) | Too many requests |
+| API error (`api_error`) | The API reported an error or sent an unexpected answer |
+| No connection (`no_connection`) | The API could not be reached or did not answer in time |
+
+The state is that of the last fetch and changes with the next one. The attributes
+contain the time of the last successful fetch, and the message, HTTP status and
+time of the last error, also after it is over. If an error occurs while the
+integration loads, e.g. after a restart, there are no sensors; Home Assistant shows
+the reason on the page of the integration instead.
 
 ## Feed-in (experimental)
 
