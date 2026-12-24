@@ -1,36 +1,58 @@
 name: Release
 
+# Push a tag like v1.2.0 to publish that version. To try again, start the workflow
+# by hand and select the tag instead of a branch.
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+  validate:
+    uses: ./.github/workflows/validate.yml
 
-      - name: Read manifest version
-        id: ver
+  release:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The release notes need the commits since the previous tag.
+          fetch-depth: 0
+
+      - name: Compare the tag with the version of the manifest
         run: |
           version=$(jq -r .version custom_components/wiener_netze_smart_meter/manifest.json)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Create release if the tag is new
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="v${{ steps.ver.outputs.version }}"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists - nothing to do."
-          else
-            echo "Creating release $tag"
-            gh release create "$tag" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "${{ github.sha }}" \
-              --title "$tag" \
-              --generate-notes
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "::error::$GITHUB_REF is not the tag of version $version"
+            exit 1
           fi
+
+      - name: Create the release
+        run: |
+          tag=$GITHUB_REF_NAME
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists - nothing to do."
+            exit 0
+          fi
+          previous=$(git describe --tags --abbrev=0 --match "v*" "$tag^" 2>/dev/null || true)
+          {
+            echo "## Changes"
+            echo
+            git log --reverse --no-merges --invert-grep --grep="^chore: release" \
+              --format="- %s" "${previous:+$previous..}$tag"
+            if [ -n "$previous" ]; then
+              echo
+              echo "[All changes since $previous](https://github.com/$GH_REPO/compare/$previous...$tag)"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --verify-tag --title "$tag" \
+            --notes-file "$RUNNER_TEMP/notes.md"
