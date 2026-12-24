@@ -2,16 +2,38 @@
   "config": {
     "step": {
       "user": {
+        "title": "Connect to Wiener Netze",
+        "description": "The credentials are tested before you continue.",
         "data": {
           "client_id": "Client ID",
           "client_secret": "Client secret",
           "api_key": "API key"
+        },
+        "data_description": {
+          "client_id": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "client_secret": "Found in the [settings of the Smart Meter Business portal]({credentials_url}).",
+          "api_key": "Found in the details of your [application in the API portal]({api_key_url})."
+        }
+      },
+      "history": {
+        "title": "Connection successful",
+        "description": "Meters found: {meters}\n\nFirst day with data: {first_day}",
+        "data": {
+          "import_history": "Import older data",
+          "import_from": "Import data since"
+        },
+        "data_description": {
+          "import_history": "Runs in the background after setup and takes a few minutes at most. The last 30 days are always imported.",
+          "import_from": "The first day to import. Wiener Netze provides three years at most."
         }
       }
     },
     "error": {
       "invalid_auth": "Authentication failed. Check your credentials.",
-      "cannot_connect": "Could not connect to the Wiener Netze API."
+      "cannot_connect": "Could not connect to the Wiener Netze API.",
+      "not_in_past": "Choose a day in the past.",
+      "no_meters": "The credentials work, but no meters were found. Check that your application is connected to your Smart Meter Portal user.",
+      "too_early": "No data is available that far back. Choose {earliest} or later."
     },
     "abort": {
       "already_configured": "This account is already configured."
@@ -20,6 +42,13 @@
   "options": {
     "step": {
       "init": {
+        "title": "Wiener Netze Smart Meter",
+        "menu_options": {
+          "settings": "Fetch schedule and cost tracking",
+          "import_history": "Import older data"
+        }
+      },
+      "settings": {
         "title": "Fetch schedule and cost tracking",
         "description": "Saving reloads the integration, which fetches once immediately.",
         "data": {
@@ -32,7 +61,31 @@
           "first_fetch_time": "Local time at which the daily schedule starts, e.g. 02:40. New data usually appears 2-3 hours after midnight. Leave empty to count the interval from the last fetch instead.",
           "price_entity_id": "Optional sensor giving the all-in price per kWh (e.g. the EPEX Spot total price sensor). Hourly cost statistics will be computed and can be added to the Energy dashboard. Leave empty to disable."
         }
+      },
+      "import_history": {
+        "title": "Import older data",
+        "description": "Imports all hourly values since the chosen day again, including costs if a price sensor is set. This also fills gaps and corrects the sums.",
+        "data": {
+          "import_from": "Import data since",
+          "delete_existing": "Delete existing statistics"
+        },
+        "data_description": {
+          "import_from": "The first day to import. Wiener Netze provides three years at most. If there is no data that far back, everything available is imported.",
+          "delete_existing": "Starts from scratch: deletes all energy, feed-in and cost statistics of your meters, once the new data has been downloaded. Anything older than the new data is lost for good, and so are costs for which the price sensor no longer has prices. Not needed just to fill gaps."
+        }
       }
+    },
+    "progress": {
+      "import_history": "Importing older data. You can close this dialog, the import continues in the background."
+    },
+    "error": {
+      "not_in_past": "Choose a day in the past.",
+      "too_early": "No data is available that far back. Choose {earliest} or later."
+    },
+    "abort": {
+      "import_finished": "The older data has been imported.",
+      "import_failed": "The import did not finish. See the notifications and the log for details.",
+      "not_loaded": "The integration is not loaded. Check its status first."
     }
   }
 }

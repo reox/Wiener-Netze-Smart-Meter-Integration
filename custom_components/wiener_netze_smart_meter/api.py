@@ -23,7 +23,6 @@ TOKEN_URL = "https://log.wien/auth/realms/logwien/protocol/openid-connect/token"
 BASE_URL = "https://api.wstw.at/gateway/WN_SMART_METER_API/1.0/"
 
 # Range requested when no start date is given.
-DEFAULT_HISTORY = timedelta(days=3 * 365)
 
 # Renew the token this many seconds before it expires.
 TOKEN_EXPIRY_MARGIN = 10
@@ -83,43 +82,10 @@ class WNAPIClient:
         return self._get_messwerte("METER_READ", zaehlpunkt, datum_von, datum_bis)
 
     def get_quarter_hour_values(
-        self,
-        zaehlpunkt: str,
-        datum_von: str | None = None,
-        datum_bis: str | None = None,
-        *,
-        paginate: bool = False,
-        chunk_days: int = 90,
+        self, zaehlpunkt: str, datum_von: str, datum_bis: str
     ) -> dict | None:
-        """Quarter-hour values from datum_von up to, not including, datum_bis.
-
-        Dates are YYYY-MM-DD and default to the last three years. With
-        paginate, the range is fetched in chunks of chunk_days, newest first,
-        until a chunk contains no more data.
-        """
-        end = date.fromisoformat(datum_bis) if datum_bis else date.today()
-        start = date.fromisoformat(datum_von) if datum_von else end - DEFAULT_HISTORY
-        if not paginate:
-            return self._get_messwerte(
-                "QUARTER_HOUR", zaehlpunkt, start.isoformat(), end.isoformat()
-            )
-
-        if chunk_days < 1:
-            raise ValueError("chunk_days must be at least 1")
-        chunks: list[dict] = []
-        while start < end:
-            chunk_start = max(end - timedelta(days=chunk_days), start)
-            chunk = self._get_messwerte(
-                "QUARTER_HOUR", zaehlpunkt, chunk_start.isoformat(), end.isoformat()
-            )
-            if not chunk or not any(
-                zaehlwerk.get("messwerte") for zaehlwerk in chunk.get("zaehlwerke") or []
-            ):
-                break
-            chunks.insert(0, chunk)
-            # The API excludes datumBis, so the next chunk ends where this starts.
-            end = chunk_start
-        return _merge_chunks(chunks)
+        """Quarter-hour values from datum_von up to, not including, datum_bis."""
+        return self._get_messwerte("QUARTER_HOUR", zaehlpunkt, datum_von, datum_bis)
 
     def _get_messwerte(
         self, wertetyp: str, zaehlpunkt: str, datum_von: str, datum_bis: str
@@ -242,17 +208,3 @@ def _parse_json(response: requests.Response, description: str) -> dict | list | 
     except ValueError:
         pass
     raise WNAPIRequestError(f"{description} returned invalid JSON")
-
-
-def _merge_chunks(chunks: list[dict]) -> dict | None:
-    """Join the values of consecutive responses for one meter, per register."""
-    if not chunks:
-        return None
-    registers: dict[str | None, dict] = {}
-    for chunk in chunks:
-        for zaehlwerk in chunk.get("zaehlwerke") or []:
-            merged = registers.setdefault(
-                zaehlwerk.get("obisCode"), {**zaehlwerk, "messwerte": []}
-            )
-            merged["messwerte"].extend(zaehlwerk.get("messwerte") or [])
-    return {**chunks[0], "zaehlwerke": list(registers.values())}

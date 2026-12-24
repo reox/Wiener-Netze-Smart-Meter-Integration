@@ -1,10 +1,12 @@
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from logic import (
     Direction,
     bucket_hourly,
     describe_registers,
+    first_period_start,
+    history_chunks,
     hourly_cost,
     latest_daily_reading,
     latest_meter_counter,
@@ -16,6 +18,7 @@ from logic import (
     mismatched_days,
     next_fetch_time,
     parse_price_data,
+    rebuild_statistics,
     split_registers,
 )
 
@@ -201,6 +204,46 @@ def test_merge_keeps_manual_sum_adjustment():
     stored[last] = (3.0, 116.0)  # the user added 100
     rows, _ = merge_statistics(stored, _hours(1, 3, 3, 1))
     assert [total for _, _, total in rows] == [14, 117, 118]
+
+
+def test_rebuild_continues_from_older_statistics():
+    stored = _stored(_hours(1, 2, 3, 4), 10.0)
+    stored[_utc(2026, 6, 18, 3)] = (4.0, 999.0)  # a wrong sum
+    # Hour 2 is not in the new data and is kept.
+    rows = rebuild_statistics(stored, [(_utc(2026, 6, 18, 1), 5.0)])
+    assert [(hour.hour, value, total) for hour, value, total in rows] == [
+        (1, 5, 16),
+        (2, 3, 19),
+        (3, 4, 23),
+    ]
+    assert rebuild_statistics({}, _hours(1, 2)) == [
+        (_utc(2026, 6, 18, 0), 1, 1),
+        (_utc(2026, 6, 18, 1), 2, 3),
+    ]
+
+
+def test_first_period_start():
+    data = {
+        "zaehlwerke": [
+            {"messwerte": [{"zeitVon": "2026-01-02T23:00:00.000Z"}]},
+            {"messwerte": [{"zeitVon": "2025-12-31T23:00:00.000Z"}]},
+            {"messwerte": None},
+        ]
+    }
+    assert first_period_start(data) == _utc(2025, 12, 31, 23)
+    assert first_period_start({"zaehlwerke": []}) is None
+    assert first_period_start(None) is None
+
+
+def test_history_chunks():
+    end = date(2026, 1, 31)
+    assert history_chunks(date(2026, 1, 19), end, 5) == [
+        (date(2026, 1, 26), date(2026, 1, 31)),
+        (date(2026, 1, 21), date(2026, 1, 26)),
+        (date(2026, 1, 19), date(2026, 1, 21)),
+    ]
+    assert history_chunks(end, end, 5) == []
+    assert history_chunks(date(2026, 2, 1), end, 5) == []
 
 
 def _day_of_quarters(day, wh):

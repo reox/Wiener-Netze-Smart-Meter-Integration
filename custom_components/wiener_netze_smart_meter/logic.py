@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from enum import StrEnum
 from itertools import pairwise
 
@@ -121,6 +121,18 @@ def describe_registers(data: dict | None, wertetyp: str) -> list[dict]:
     ]
 
 
+def first_period_start(data: dict | None) -> datetime | None:
+    """Start of the oldest value in a response."""
+    return min(
+        (
+            parse_api_time(messwert["zeitVon"])
+            for zaehlwerk in (data or {}).get("zaehlwerke") or []
+            for messwert in zaehlwerk.get("messwerte") or []
+        ),
+        default=None,
+    )
+
+
 def lookback_dates(now: datetime, days: int = LOOKBACK_DAYS) -> tuple[str, str]:
     """Date range of the last days, up to and including yesterday."""
     von = now - timedelta(days=days)
@@ -165,6 +177,16 @@ def parse_price_data(data: list[dict]) -> dict[datetime, float]:
         hour = start.replace(minute=0, second=0, microsecond=0)
         prices[hour] = float(entry["price_per_kwh"])
     return prices
+
+
+def history_chunks(start: date, end: date, days: int) -> list[tuple[date, date]]:
+    """Split a range into requests, newest first. Ends are exclusive."""
+    chunks = []
+    while start < end:
+        chunk_start = max(end - timedelta(days=days), start)
+        chunks.append((chunk_start, end))
+        end = chunk_start
+    return chunks
 
 
 def hourly_cost(
@@ -230,6 +252,24 @@ def merge_statistics(
 def measured_only(messwerte: list[dict]) -> list[dict]:
     """The values that were not estimated."""
     return [m for m in messwerte if m.get("qualitaet") != "EST"]
+
+
+def rebuild_statistics(
+    stored: dict[datetime, tuple[float | None, float]],
+    values: list[tuple[datetime, float]],
+) -> list[tuple[datetime, float, float]]:
+    """Rows (hour, value, sum) that replace all statistics from the first value on.
+
+    The sums continue from the stored hour before that. Stored hours without a
+    new value are kept.
+    """
+    first = values[0][0]
+    previous_sum = 0.0
+    if earlier := [hour for hour in stored if hour < first]:
+        previous_sum = stored[max(earlier)][1]
+    kept = {hour: value or 0.0 for hour, (value, _) in stored.items() if hour >= first}
+    rows, _ = merge_statistics({}, list((kept | dict(values)).items()), previous_sum)
+    return rows
 
 
 def mismatched_days(counters: list[dict], messwerte: list[dict]) -> list[datetime]:

@@ -31,6 +31,17 @@ BACKFILL_DAYS = 30
 # can be replaced and missing ones can arrive later. Costs no extra request.
 RECHECK_DAYS = 14
 
+# Import of older data. The start date and whether to delete the statistics are kept
+# in the entry's data until the import is done, so that it survives restarts.
+CONF_IMPORT_HISTORY = "import_history"
+CONF_IMPORT_FROM = "import_from"
+CONF_DELETE_EXISTING = "delete_existing"
+
+# The API provides three years at most (checked in December 2026), so this is both
+# the default and the limit of an import. Below it: days per request.
+HISTORY_DAYS = 3 * 365
+HISTORY_CHUNK_DAYS = 90
+
 # Do not warn about days that do not match the meter reading until they are this
 # old, as the data of the latest days may still be incomplete.
 MISMATCH_WARNING_DAYS = 3

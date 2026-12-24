@@ -14,6 +14,7 @@ captchas, rate limiting, or website changes.
 - [Getting your API credentials](#getting-your-api-credentials)
 - [Installation](#installation)
 - [Configuration](#configuration)
+- [Importing older data](#importing-older-data)
 - [What you get](#what-you-get)
 - [Feed-in (experimental)](#feed-in-experimental)
 - [Fetch schedule](#fetch-schedule)
@@ -54,8 +55,37 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 
 1. Go to **Settings → Devices & Services → Add Integration**, search for
    **Wiener Netze Smart Meter**.
-2. Enter your **client ID**, **client secret**, and **API key**. They are stored
-   encrypted by Home Assistant — no YAML editing required.
+2. Enter your **client ID**, **client secret**, and **API key**. No YAML
+   editing is required. Home Assistant stores them unencrypted in its `.storage`
+   folder, so protect access to your configuration folder and backups.
+3. The credentials are tested. If they work, the next page shows how many meters
+   were found and the first day with data.
+4. Leave **Import older data** checked to import everything since the chosen day,
+   by default the first day with data. Otherwise only the last 30 days are imported.
+
+## Importing older data
+
+The import runs in the background, and a dialog shows its progress. You can close
+it: the import continues, and starts again if Home Assistant is restarted before
+it is done. On Home Assistant versions that do not open the dialog after setup,
+open **Configure** to see the progress.
+
+Wiener Netze only provides the data of the last three years, so an import cannot
+start earlier.
+
+To import older data later, open **Configure → Import older data**. This replaces
+all hourly values since the chosen day, fills gaps and corrects the sums. Costs
+are included if a price sensor is set.
+
+**Delete existing statistics** starts from scratch instead. It deletes all energy,
+feed-in and cost statistics of your meters once the new data has been downloaded;
+if the download fails, nothing is deleted. Anything older than the new data is
+lost for good, and so are costs for which the price sensor no longer has prices.
+Costs are kept if no price sensor is set.
+
+If you used version 0.3.5 or older, import the older data once: the full import of
+those versions skipped one day in every 90. You do not have to delete anything for
+that.
 
 ## What you get
 
@@ -77,8 +107,8 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 - **Hourly energy long-term statistics** per meter for the **Energy dashboard**.
   Quarter-hour API data is summed into hourly buckets and imported with correct
   historical timestamps. On first run the last `BACKFILL_DAYS` (default 30, see
-  `const.py`) of history is backfilled; use the
-  [import service](#services) to backfill everything.
+  `const.py`) of history is backfilled, or more if you
+  [import older data](#importing-older-data).
 
 Add the hourly statistic on the Energy dashboard under
 **Settings → Dashboards → Energy → Add consumption**, picking
@@ -105,10 +135,8 @@ open an issue and say whether it works. Attach the file from **Settings → Devi
 type and registers of your meters, but no meter numbers, addresses or readings.
 
 If an earlier version imported your feed-in as consumption, remove the meter's
-`_hourly_energy` statistic from the Energy dashboard. You can then delete it and
-any `_hourly_cost` statistic of that meter under **Developer Tools →
-Statistics**. Only do this for meters that never consume. Run the
-[import service](#services) to import older feed-in data.
+`_hourly_energy` statistic from the Energy dashboard. Then
+[import older data](#importing-older-data) with **Delete existing statistics**.
 
 ## Fetch schedule
 
@@ -132,8 +160,8 @@ requests, so prefer a long interval; the data only changes about once a day.
 Wiener Netze estimates values it did not receive from the meter, and may replace
 them later. Every fetch therefore compares the last 14 days (`RECHECK_DAYS` in
 `const.py`) with the stored statistics, corrects changed hours and fills gaps.
-Costs are only recalculated for corrected hours. For older corrections, run the
-[import service](#services).
+Costs are only recalculated for corrected hours. For older corrections,
+[import older data](#importing-older-data).
 
 The hourly values of each day are also compared with the meter readings. If a day
 is off by more than 0.1 kWh and older than three days, a warning is logged once.
@@ -170,11 +198,9 @@ hours you imported.
 
 ### `wiener_netze_smart_meter.import_all_history`
 
-Fetches the full available measurement history (the API default is about the
-last 3 years) for all meters and rebuilds the hourly energy (and cost)
-statistics from scratch. Run it once to seed history; the regular
-updates keep it current afterwards. It makes many API requests and can take a
-while.
+Does the same as **Configure → Import older data**, for all meters and without
+deleting anything first. `start_date` is optional and defaults to three years ago.
+The call returns when the import is done.
 
 ## Notes & limitations
 

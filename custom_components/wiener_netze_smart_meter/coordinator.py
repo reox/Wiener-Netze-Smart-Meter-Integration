@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
-from functools import partial
+from datetime import date, datetime, timedelta, timezone
 
+from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -18,7 +18,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
@@ -32,12 +32,16 @@ from .api import (
 )
 from .const import (
     BACKFILL_DAYS,
+    CONF_DELETE_EXISTING,
     CONF_FIRST_FETCH_TIME,
+    CONF_IMPORT_FROM,
     CONF_PRICE_ENTITY,
     CONF_UPDATE_INTERVAL,
     COST_CURRENCY,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    HISTORY_CHUNK_DAYS,
+    HISTORY_DAYS,
     MISMATCH_WARNING_DAYS,
     RATE_LIMIT_SETUP_RETRY_SECONDS,
     RECHECK_DAYS,
@@ -48,6 +52,7 @@ from .logic import (
     MeterReading,
     bucket_hourly,
     describe_registers,
+    history_chunks,
     hourly_cost,
     latest_daily_reading,
     latest_meter_counter,
@@ -59,6 +64,7 @@ from .logic import (
     mismatched_days,
     next_fetch_time,
     parse_price_data,
+    rebuild_statistics,
     split_registers,
 )
 
@@ -72,6 +78,10 @@ ENERGY_STATISTICS = {
 
 # Zaehlpunkt -> direction -> latest daily value
 type DailyReadings = dict[str, dict[Direction, MeterReading]]
+
+
+def earliest_import_start() -> date:
+    return dt_util.now().date() - timedelta(days=HISTORY_DAYS)
 
 
 def _row_start(row: dict) -> datetime:
@@ -112,6 +122,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         # registers; otherwise HA never schedules the periodic refresh after
         # a fetch that finds no reading yet (e.g. a brand new meter).
         self.known_zaehlpunkte: set[str] = set()
+        # The latest import of older data, and its progress from 0 to 1.
+        self.import_task: asyncio.Task[bool] | None = None
+        self.import_progress = 0.0
         self._update_schedule()
 
     def _update_schedule(self) -> None:
@@ -168,16 +181,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         return registers
 
     def _fetch_quarter_hours(
-        self,
-        zaehlpunkt: str,
-        von: str | None = None,
-        bis: str | None = None,
-        *,
-        paginate: bool = False,
+        self, zaehlpunkt: str, von: str, bis: str
     ) -> dict[Direction, list[dict]]:
-        data = self.client.get_quarter_hour_values(
-            zaehlpunkt, von, bis, paginate=paginate
-        )
+        data = self.client.get_quarter_hour_values(zaehlpunkt, von, bis)
         return self._split_registers(zaehlpunkt, "QUARTER_HOUR", data)
 
     async def _async_update_data(self) -> DailyReadings:
@@ -309,26 +315,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             return set()
         statistic_id = metadata["statistic_id"]
         async with self._statistics_lock:
-            recorder = get_instance(self.hass)
-            if statistic_id in self._queued_statistics:
-                await recorder.async_block_till_done()
-                self._queued_statistics.discard(statistic_id)
-
-            result = await recorder.async_add_executor_job(
-                statistics_during_period,
-                self.hass,
-                values[0][0],
-                None,
-                {statistic_id},
-                "hour",
-                None,
-                {"state", "sum"},
-            )
-            stored = {
-                _row_start(row): (row.get("state"), row["sum"])
-                for row in result.get(statistic_id, [])
-                if row.get("sum") is not None
-            }
+            stored = await self._stored_statistics(statistic_id, values[0][0])
             if recalculated is not None:
                 values = [
                     (hour, value)
@@ -339,6 +326,31 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             rows, revised = merge_statistics(stored, values, previous_sum)
             self._write_statistics(metadata, rows)
         return revised
+
+    async def _stored_statistics(
+        self, statistic_id: str, start: datetime
+    ) -> dict[datetime, tuple[float | None, float]]:
+        """Stored hours from start on. Call this with the lock held."""
+        recorder = get_instance(self.hass)
+        if statistic_id in self._queued_statistics:
+            await recorder.async_block_till_done()
+            self._queued_statistics.discard(statistic_id)
+
+        result = await recorder.async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            start,
+            None,
+            {statistic_id},
+            "hour",
+            None,
+            {"state", "sum"},
+        )
+        return {
+            _row_start(row): (row.get("state"), row["sum"])
+            for row in result.get(statistic_id, [])
+            if row.get("sum") is not None
+        }
 
     def _write_statistics(
         self,
@@ -468,46 +480,151 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 )
         self.meter_info[zaehlpunkt]["days"] = result
 
-    # --- full history (on-demand service) ---
+    # --- import of older data ---
 
-    async def async_import_full_history(self) -> None:
-        """Re-import the full available history (API default ~3 years) from
-        scratch, overwriting existing statistics with a clean cumulative sum."""
-        for zaehlpunkt in list(self.data):
-            _LOGGER.info("Importing full history for %s", mask_zaehlpunkt(zaehlpunkt))
-            registers = await self.hass.async_add_executor_job(
-                partial(self._fetch_quarter_hours, zaehlpunkt, paginate=True)
+    @property
+    def import_running(self) -> bool:
+        return self.import_task is not None and not self.import_task.done()
+
+    @callback
+    def async_start_import(
+        self, von: date, *, delete_existing: bool = False
+    ) -> asyncio.Task[bool]:
+        """Import all data since von in the background, unless already importing.
+
+        With delete_existing, all statistics are deleted once the new data has been
+        downloaded, including those before von.
+
+        The task returns whether it succeeded. It is cancelled when the entry is
+        unloaded, and started again when the entry is loaded the next time.
+        """
+        if not self.import_running:
+            self.import_progress = 0.0
+            self._remember_import(
+                {
+                    CONF_IMPORT_FROM: von.isoformat(),
+                    CONF_DELETE_EXISTING: delete_existing,
+                }
             )
-            for direction, messwerte in registers.items():
-                energy = bucket_hourly(messwerte)
-                await self._replace_statistics(
-                    self._energy_metadata(zaehlpunkt, direction), energy
+            self.import_task = self.entry.async_create_background_task(
+                self.hass,
+                self._async_import(von, delete_existing),
+                f"{DOMAIN} history import",
+            )
+        return self.import_task
+
+    def _remember_import(self, request: dict[str, str | bool]) -> None:
+        data = {
+            key: value
+            for key, value in self.entry.data.items()
+            if key not in (CONF_IMPORT_FROM, CONF_DELETE_EXISTING)
+        }
+        self.hass.config_entries.async_update_entry(self.entry, data=data | request)
+
+    async def _async_import(self, von: date, delete_existing: bool) -> bool:
+        error: str | None = None
+        try:
+            await self._import_history(von, delete_existing)
+        except WNAPIError as err:
+            error = str(err)
+            _LOGGER.error("The import of older data failed: %s", error)
+        except Exception:  # noqa: BLE001
+            error = "unexpected error, see the log"
+            _LOGGER.exception("The import of older data failed")
+        # Not reached if cancelled. Do not repeat a failed import by itself, as
+        # it makes many requests.
+        self._remember_import({})
+        if error:
+            persistent_notification.async_create(
+                self.hass,
+                f"The import of older data failed: {error}. You can start it again"
+                " in the Configure dialog of the integration.",
+                title="Wiener Netze Smart Meter",
+                notification_id=f"{DOMAIN}_import",
+            )
+        return error is None
+
+    async def _import_history(self, von: date, delete_existing: bool = False) -> None:
+        chunks = history_chunks(von, dt_util.now().date(), HISTORY_CHUNK_DAYS)
+        meters = list(self.data)
+        for index, zaehlpunkt in enumerate(meters):
+            _LOGGER.info("Importing older data of %s", mask_zaehlpunkt(zaehlpunkt))
+            registers: dict[Direction, list[dict]] = {}
+            for number, (start, end) in enumerate(chunks):
+                self.import_progress = (index + number / len(chunks)) / len(meters)
+                chunk = await self.hass.async_add_executor_job(
+                    self._fetch_quarter_hours,
+                    zaehlpunkt,
+                    start.isoformat(),
+                    end.isoformat(),
                 )
-                if direction is Direction.CONSUMPTION:
-                    await self._import_full_cost(zaehlpunkt, energy)
-            _LOGGER.info(
-                "Full history import done for %s", mask_zaehlpunkt(zaehlpunkt)
-            )
+                if not any(chunk.values()):
+                    # Going back in time, so there is nothing older either.
+                    break
+                for direction, messwerte in chunk.items():
+                    registers[direction] = messwerte + registers.get(direction, [])
+
+            await self._replace_statistics(zaehlpunkt, registers, delete_existing)
+            _LOGGER.info("Imported older data of %s", mask_zaehlpunkt(zaehlpunkt))
+        # Only done, and forgotten, once the recorder has stored everything.
+        await get_instance(self.hass).async_block_till_done()
+        self.import_progress = 1.0
 
     async def _replace_statistics(
-        self, metadata: StatisticMetaData, values: list[tuple[datetime, float]]
+        self,
+        zaehlpunkt: str,
+        registers: dict[Direction, list[dict]],
+        delete_existing: bool,
     ) -> None:
-        rows, _ = merge_statistics({}, values)
-        async with self._statistics_lock:
-            self._write_statistics(metadata, rows)
-
-    async def _import_full_cost(
-        self, zaehlpunkt: str, energy: list[tuple[datetime, float]]
-    ) -> None:
-        if not self.entry.options.get(CONF_PRICE_ENTITY):
+        """Write the values with clean cumulative sums."""
+        new = [
+            (self._energy_metadata(zaehlpunkt, direction), bucket_hourly(messwerte))
+            for direction, messwerte in registers.items()
+            if messwerte
+        ]
+        if not new:
+            # Also keeps the existing statistics if there is nothing to replace them.
             return
+        costs = await self._older_costs(
+            zaehlpunkt, bucket_hourly(registers.get(Direction.CONSUMPTION, []))
+        )
+        if costs:
+            new.append((self._cost_metadata(zaehlpunkt), costs))
+
+        async with self._statistics_lock:
+            if delete_existing:
+                statistic_ids = [
+                    self._energy_metadata(zaehlpunkt, direction)["statistic_id"]
+                    for direction in Direction
+                ]
+                if costs or not registers.get(Direction.CONSUMPTION):
+                    # Otherwise, keep costs that cannot be calculated again.
+                    statistic_ids.append(self._cost_metadata(zaehlpunkt)["statistic_id"])
+                # The recorder works in order. There is no await before the new
+                # statistics are queued, so cancelling cannot separate the two.
+                get_instance(self.hass).async_clear_statistics(statistic_ids)
+                self._queued_statistics.update(statistic_ids)
+                for metadata, values in new:
+                    self._write_statistics(metadata, rebuild_statistics({}, values))
+                return
+            for metadata, values in new:
+                stored = await self._stored_statistics(
+                    metadata["statistic_id"], datetime.fromtimestamp(0, tz=timezone.utc)
+                )
+                self._write_statistics(metadata, rebuild_statistics(stored, values))
+
+    async def _older_costs(
+        self, zaehlpunkt: str, energy: list[tuple[datetime, float]]
+    ) -> list[tuple[datetime, float]]:
+        if not energy or not self.entry.options.get(CONF_PRICE_ENTITY):
+            return []
         try:
-            costs = await self._calculate_cost(zaehlpunkt, energy)
-            await self._replace_statistics(self._cost_metadata(zaehlpunkt), costs)
+            return await self._calculate_cost(zaehlpunkt, energy)
         except Exception:  # noqa: BLE001
             _LOGGER.exception(
-                "Full-history cost import failed for %s", mask_zaehlpunkt(zaehlpunkt)
+                "Could not calculate older costs for %s", mask_zaehlpunkt(zaehlpunkt)
             )
+            return []
 
     # --- price lookup ---
 

@@ -1,6 +1,14 @@
 import_all_history:
-  name: Import all history
+  name: Import older data
   description: >-
-    Fetch the full available measurement history (the API default is about the
-    last 3 years) for all meters and rebuild the hourly energy (and cost)
-    statistics from scratch. This can take a while and makes many API requests.
+    Import all hourly values since the start date again, for all meters, and
+    rebuild the energy (and cost) statistics from there on. Older statistics are
+    kept. This can take a while and makes many API requests.
+  fields:
+    start_date:
+      name: Start date
+      description: The first day to import, at most three years ago, which is also the default.
+      required: false
+      example: "2025-01-01"
+      selector:
+        date:
