@@ -8,6 +8,8 @@ It bundles an API client based on
 which talks to the official endpoint instead of recreating the web login — so it does not break on
 captchas, rate limiting, or website changes.
 
+This is an unofficial project. It is not affiliated with or endorsed by Wiener Netze.
+
 ## Table of Contents
 
 - [Getting your API credentials](#getting-your-api-credentials)
