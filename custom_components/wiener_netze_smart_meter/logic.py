@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Jonas Kruse
+# SPDX-FileCopyrightText: 2026 Sebastian Bachmann
+#
+# SPDX-License-Identifier: MIT
+
 from __future__ import annotations
 
 from collections import defaultdict

@@ -302,8 +302,14 @@ The call returns when the import is done.
 
 ## Credits & License
 
-- Original Home Assistant integration by
-  [KrOnAsK](https://github.com/KrOnAsK/Wiener-Netze-Smart-Meter-Integration).
-- Original API client and credential instructions by
-  [tschoerk](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API).
-- Distributed under the [MIT](https://spdx.org/licenses/MIT.html) license.
+This project is a fork of a fork:
+
+1. [tschoerk](https://github.com/tschoerk/Wiener-Netze-Smart-Meter-API) wrote the
+   original API client and the credential instructions.
+2. [KrOnAsK](https://github.com/KrOnAsK/Wiener-Netze-Smart-Meter-Integration) turned it
+   into a Home Assistant integration.
+3. [reox](https://github.com/reox/Wiener-Netze-Smart-Meter-Integration) develops and
+   maintains this version.
+
+It is distributed under the [MIT license](LICENSE.txt), except for the icon and logo,
+which belong to Wiener Netze.

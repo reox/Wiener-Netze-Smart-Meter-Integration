@@ -1,3 +1,9 @@
+# SPDX-FileCopyrightText: 2025 tschoerk
+# SPDX-FileCopyrightText: 2025 Christoph Ruggenthaler
+# SPDX-FileCopyrightText: 2026 Sebastian Bachmann
+#
+# SPDX-License-Identifier: MIT
+
 """Client for the official Wiener Netze Smart Meter API (WN_SMART_METER_API).
 
 Based on wiener-netze-smart-meter-api 0.1.4 by tschoerk (MIT License),

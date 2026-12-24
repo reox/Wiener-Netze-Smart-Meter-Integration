@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Jonas Kruse
+# SPDX-FileCopyrightText: 2026 Sebastian Bachmann
+#
+# SPDX-License-Identifier: MIT
+
 name: Release
 
 # Push a tag like v1.2.0 to publish that version. To try again, start the workflow

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Sebastian Bachmann
+#
+# SPDX-License-Identifier: MIT
+
 """Offline tests: every HTTP request is answered by FakeSession."""
 
 import json

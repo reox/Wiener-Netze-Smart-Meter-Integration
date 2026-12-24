@@ -1,3 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Jonas Kruse
+# SPDX-FileCopyrightText: 2026 Sebastian Bachmann
+#
+# SPDX-License-Identifier: MIT
+
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
