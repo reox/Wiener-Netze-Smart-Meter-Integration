@@ -47,6 +47,8 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 
 ## Installation
 
+Home Assistant 2026.12 or newer is required.
+
 1. In HACS, open the menu (⋮) → **Custom repositories**.
 2. Add `https://github.com/KrOnAsK/Wiener-Netze-Smart-Meter-Integration` with category **Integration**.
 3. Install **Wiener Netze Smart Meter**, then restart Home Assistant.
@@ -67,8 +69,7 @@ You need three values from Wiener Stadtwerke / Wiener Netze: a **client ID**, a
 
 The import runs in the background, and a dialog shows its progress. You can close
 it: the import continues, and starts again if Home Assistant is restarted before
-it is done. On Home Assistant versions that do not open the dialog after setup,
-open **Configure** to see the progress.
+it is done. Open **Configure** to see the progress again.
 
 Wiener Netze only provides the data of the last three years, so an import cannot
 start earlier.

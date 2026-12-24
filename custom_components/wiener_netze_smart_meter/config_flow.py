@@ -9,7 +9,9 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
+    FlowType,
     OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult, FlowResultType
@@ -176,10 +178,7 @@ class WNSmartMeterConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_on_create_entry(self, result: FlowResult) -> FlowResult:
-        """Continue with the progress of the import. Older HA versions do not call
-        this; the import runs nevertheless."""
-        from homeassistant.config_entries import FlowType  # noqa: PLC0415
-
+        """Continue with the progress of the import."""
         entry: ConfigEntry = result["result"]
         coordinator = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
         if coordinator is not None and coordinator.import_running:
@@ -189,7 +188,7 @@ class WNSmartMeterConfigFlow(ConfigFlow, domain=DOMAIN):
         return result
 
 
-class WNSmartMeterOptionsFlow(OptionsFlow):
+class WNSmartMeterOptionsFlow(OptionsFlowWithReload):
     _import_task: asyncio.Task[bool]
     _watch_task: asyncio.Task[None]
 
@@ -247,10 +246,8 @@ class WNSmartMeterOptionsFlow(OptionsFlow):
 
     async def _watch_import(self, coordinator: WNSmartMeterCoordinator) -> None:
         while not self._import_task.done():
-            # Repeated, since the dialog may have been opened only now. Older HA
-            # versions show a spinner instead.
-            if hasattr(self, "async_update_progress"):
-                self.async_update_progress(coordinator.import_progress)
+            # Repeated, since the dialog may have been opened only now.
+            self.async_update_progress(coordinator.import_progress)
             await asyncio.wait({self._import_task}, timeout=1)
 
     async def async_step_import_progress(

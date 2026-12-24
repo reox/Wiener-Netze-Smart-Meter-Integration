@@ -44,16 +44,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             delete_existing=entry.data.get(CONF_DELETE_EXISTING, False),
         )
 
-    options = entry.options
-
-    async def _reload_if_options_changed(
-        hass: HomeAssistant, entry: ConfigEntry
-    ) -> None:
-        if entry.options != options:
-            await hass.config_entries.async_reload(entry.entry_id)
-
-    entry.async_on_unload(entry.add_update_listener(_reload_if_options_changed))
-
     if not hass.services.has_service(DOMAIN, SERVICE_IMPORT_ALL_HISTORY):
 
         async def _handle_import(call: ServiceCall) -> None:

@@ -142,6 +142,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             hass,
             _LOGGER,
             name=DOMAIN,
+            config_entry=entry,
         )
         self.client = client
         self.entry = entry
@@ -263,11 +264,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             # During setup, this stops HA from retrying rejected credentials.
             # Later on, the next scheduled fetch tries again.
             return ConfigEntryError(str(err))
-        failure = UpdateFailed(str(err))
         if isinstance(err, WNAPIRateLimitError) and self.data is None:
-            # Set as an attribute since older HA versions do not know it.
-            failure.retry_after = RATE_LIMIT_SETUP_RETRY_SECONDS
-        return failure
+            return UpdateFailed(str(err), retry_after=RATE_LIMIT_SETUP_RETRY_SECONDS)
+        return UpdateFailed(str(err))
 
     def _record_failure(self, err: WNAPIError, meters: Iterable[str]) -> None:
         for zaehlpunkt in meters:
