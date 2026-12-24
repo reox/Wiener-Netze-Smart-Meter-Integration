@@ -205,7 +205,8 @@ If an earlier version imported your feed-in as consumption, remove the meter's
 
 Open the integration's **Configure** dialog to set:
 
-- **Fetch interval**: 1 to 24 hours, default 12.
+- **Fetch interval**: 1 to 24 hours, default 12. How often to try while data of
+  yesterday is missing.
 - **First fetch of the day** (optional): local time at which the daily schedule
   starts. New data usually appears 2-3 hours after midnight. Leave it empty to
   count the interval from the last fetch.
@@ -214,9 +215,16 @@ For example, a first fetch at 02:40 with an interval of 6 hours fetches at
 02:40, 08:40, 14:40 and 20:40. The schedule restarts at the first fetch time
 every day, so with an interval that does not divide 24 the last gap is shorter.
 
+Once the data of yesterday is complete for all meters, the integration pauses until
+the next day: until the first fetch time, or without one, until the first interval
+that ends after midnight. If the data is complete at 08:40 in the example, the next
+fetch is at 02:40 on the next day. Complete means that the daily value, the meter
+reading and every quarter-hour of yesterday are there. If a meter never gets there,
+e.g. because it is no longer in use, there is no pause.
+
 The integration also fetches once whenever it is loaded, i.e. after a Home
 Assistant restart and after saving the options. Each fetch makes several API
-requests, so prefer a long interval; the data only changes about once a day.
+requests, so do not choose a shorter interval than you need.
 
 ## Corrections and cross-check
 

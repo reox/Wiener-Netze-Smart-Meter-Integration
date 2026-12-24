@@ -8,6 +8,7 @@ from logic import (
     bucket_hourly,
     describe_registers,
     first_period_start,
+    has_all_quarter_hours,
     history_chunks,
     hourly_cost,
     hourly_power,
@@ -409,6 +410,34 @@ def test_next_fetch_time_across_dst():
     # 02:30 happens twice on 2026-10-25: fetch at the first one only.
     after_first = datetime(2026, 10, 25, 2, 31)
     assert _next_local(after_first, time(2, 30), 24) == datetime(2026, 10, 26, 2, 30)
+
+
+def test_next_fetch_time_not_before():
+    # Nothing new until midnight: continue with the first slot of the next day.
+    for hour in (0, 3, 8, 23):
+        now = datetime(2026, 1, 15, hour, 30, tzinfo=VIENNA)
+        for first in (time(0), time(2, 40), time(20)):
+            slot = next_fetch_time(now, first, 24, datetime(2026, 1, 16, tzinfo=VIENNA))
+            assert slot == datetime.combine(date(2026, 1, 16), first, VIENNA)
+
+
+def test_has_all_quarter_hours():
+    # A normal day, and the days on which the clocks go forward and back.
+    for day, count in ((date(2026, 6, 17), 96), (date(2026, 3, 29), 92), (date(2026, 10, 25), 100)):
+        start = datetime.combine(day, time(), VIENNA)
+        end = datetime.combine(day + timedelta(days=1), time(), VIENNA)
+        first = start.astimezone(timezone.utc)
+        # Includes values of the days before and after.
+        messwerte = [
+            {"zeitVon": f"{first + timedelta(minutes=15 * n):%Y-%m-%dT%H:%M:%S.000Z}"}
+            for n in range(-4, count + 4)
+        ]
+        assert has_all_quarter_hours(messwerte, start, end)
+        assert has_all_quarter_hours(messwerte + messwerte, start, end)
+        for missing in (4, 50, count + 3):
+            incomplete = messwerte[:missing] + messwerte[missing + 1 :]
+            assert not has_all_quarter_hours(incomplete, start, end)
+    assert not has_all_quarter_hours([], start, end)
 
 
 if __name__ == "__main__":

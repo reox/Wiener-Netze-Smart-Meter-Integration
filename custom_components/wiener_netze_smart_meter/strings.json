@@ -89,7 +89,7 @@
           "price_entity_id": "Price sensor"
         },
         "data_description": {
-          "update_interval_hours": "Hours between fetches. 24 fetches once a day.",
+          "update_interval_hours": "Hours between fetches while data is missing. Once the data of yesterday is complete, the next fetch is on the next day.",
           "first_fetch_time": "Local time at which the daily schedule starts, e.g. 02:40. New data usually appears 2-3 hours after midnight. Leave empty to count the interval from the last fetch instead.",
           "price_entity_id": "Optional sensor giving the all-in price per kWh (e.g. the EPEX Spot total price sensor). Hourly cost statistics will be computed and can be added to the Energy dashboard. Leave empty to disable."
         }

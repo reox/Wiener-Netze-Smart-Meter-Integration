@@ -44,6 +44,7 @@ COUNTER_REGISTERS = {
 }
 WATT_HOURS = {"WH": 1, "KWH": 1000}
 QUARTERS_PER_HOUR = 4
+QUARTER_HOUR = timedelta(minutes=15)
 # Value type (wertetyp) -> OBIS codes we understand. Kept separate per type, so
 # that a counter is never mistaken for the energy of an interval.
 REGISTERS = {
@@ -102,7 +103,20 @@ def latest_period_end(messwerte: list[dict]) -> datetime | None:
     return max((parse_api_time(m["zeitBis"]) for m in messwerte), default=None)
 
 
-def next_fetch_time(now: datetime, first: time, interval_hours: int) -> datetime:
+def has_all_quarter_hours(messwerte: list[dict], start: datetime, end: datetime) -> bool:
+    """Whether there is a value for every quarter-hour from start until end."""
+    starts = {parse_api_time(m["zeitVon"]) for m in messwerte}
+    # Convert first: subtracting local times ignores DST changes.
+    duration = end.astimezone(timezone.utc) - start.astimezone(timezone.utc)
+    return sum(start <= time < end for time in starts) == duration / QUARTER_HOUR
+
+
+def next_fetch_time(
+    now: datetime,
+    first: time,
+    interval_hours: int,
+    not_before: datetime | None = None,
+) -> datetime:
     """Next slot (UTC) of a daily schedule starting at local time `first`.
 
     `now` must be aware, in the local time zone. Slots are first, first +
@@ -122,7 +136,11 @@ def next_fetch_time(now: datetime, first: time, interval_hours: int) -> datetime
         for day in (-1, 0, 1)
         for hours in range(0, 24, interval_hours)
     )
-    return min(slot for slot in slots if slot > earliest)
+    return min(
+        slot
+        for slot in slots
+        if slot > earliest and (not_before is None or slot >= not_before)
+    )
 
 
 def _unit_factor(zaehlwerk: dict) -> int | None:

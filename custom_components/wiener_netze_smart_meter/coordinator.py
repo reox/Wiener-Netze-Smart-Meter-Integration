@@ -61,6 +61,7 @@ from .logic import (
     bucket_hourly,
     describe_registers,
     first_period_start,
+    has_all_quarter_hours,
     history_chunks,
     hourly_cost,
     hourly_power,
@@ -190,6 +191,9 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         # The latest import of older data, and its progress from 0 to 1.
         self.import_task: asyncio.Task[bool] | None = None
         self.import_progress = 0.0
+        # Midnight until which there is nothing new to fetch, if the data of
+        # yesterday is complete.
+        self._complete_until: datetime | None = None
         self._update_schedule()
 
     def _update_schedule(self) -> None:
@@ -199,11 +203,18 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             self.entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_HOURS)
         )
         first = dt_util.parse_time(self.entry.options.get(CONF_FIRST_FETCH_TIME) or "")
+        complete_until = self._complete_until
         if first is None:
-            self.update_interval = timedelta(hours=hours)
+            interval = timedelta(hours=hours)
+            self.update_interval = interval
+            while complete_until and dt_util.utcnow() + self.update_interval < complete_until:
+                self.update_interval += interval
             return
+        if complete_until:
+            # Continue with the first fetch of the next day.
+            hours = 24
         now = dt_util.now()
-        self.update_interval = next_fetch_time(now, first, hours) - now
+        self.update_interval = next_fetch_time(now, first, hours, complete_until) - now
 
     def log_name(self, zaehlpunkt: str) -> str:
         """Name of a meter in log messages, which must not contain its number."""
@@ -264,6 +275,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
 
     async def _async_update_data(self) -> DailyReadings:
         self.last_fetch_attempt = dt_util.utcnow()
+        self._complete_until = None
         # HA does not notify listeners about repeated failures, so publish the
         # attempt now rather than relying on the outcome.
         self.async_update_listeners()
@@ -331,14 +343,19 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
 
         data: DailyReadings = {}
         errors: list[WNAPIError] = []
+        complete = True
         for zaehlpunkt in self.meters:
             result = self.fetch_results[zaehlpunkt]
             try:
                 readings = await self._call_api(self._fetch_meter, zaehlpunkt)
                 for reading in readings.values():
                     self._record_datapoint(zaehlpunkt, reading.period_end)
+                registers = {}
                 if readings:
-                    await self._import_statistics(zaehlpunkt, list(readings))
+                    registers = await self._import_statistics(
+                        zaehlpunkt, list(readings)
+                    )
+                complete &= self._is_complete(zaehlpunkt, readings, registers)
             except Exception as err:
                 if _affects_all_meters(err):
                     raise
@@ -359,7 +376,37 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 data[zaehlpunkt] = readings
         if len(errors) == len(self.meters):
             raise errors[0]
+        if complete and not errors:
+            self._complete_until = dt_util.start_of_local_day(
+                dt_util.as_local(self.last_fetch_attempt).date() + timedelta(days=1)
+            )
         return data
+
+    def _is_complete(
+        self,
+        zaehlpunkt: str,
+        readings: dict[Direction, MeterReading],
+        registers: dict[Direction, list[dict]],
+    ) -> bool:
+        """Whether everything of yesterday has arrived."""
+        day = dt_util.as_local(self.last_fetch_attempt).date()
+        today = dt_util.start_of_local_day(day)
+        yesterday = dt_util.start_of_local_day(day - timedelta(days=1))
+        # Missing if fetching them failed.
+        counters = self._counter_values.get(zaehlpunkt)
+        return (
+            bool(readings)
+            and counters is not None
+            and all(reading.period_end >= today for reading in readings.values())
+            and all(
+                latest_meter_counter(messwerte).as_of >= today
+                for messwerte in counters.values()
+            )
+            and all(
+                has_all_quarter_hours(registers.get(direction, []), yesterday, today)
+                for direction in readings
+            )
+        )
 
     def _fetch_meters(self) -> list[str]:
         anlagen = self.client.get_anlagendaten() or []
@@ -571,7 +618,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
 
     async def _import_statistics(
         self, zaehlpunkt: str, directions: list[Direction]
-    ) -> None:
+    ) -> dict[Direction, list[dict]]:
+        """Update the statistics. Returns the quarter-hour values used for that."""
         with_cost = bool(
             self.entry.options.get(CONF_PRICE_ENTITY)
             and Direction.CONSUMPTION in directions
@@ -619,6 +667,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             if with_cost and direction is Direction.CONSUMPTION and energy:
                 await self._import_cost(zaehlpunkt, energy, revised)
         self._check_days(zaehlpunkt, registers)
+        return registers
 
     async def _import_cost(
         self,
