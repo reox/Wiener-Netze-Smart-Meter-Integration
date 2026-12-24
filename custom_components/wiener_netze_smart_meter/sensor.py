@@ -181,6 +181,8 @@ class FetchStatusSensor(DiagnosticSensor):
             "last_error": result.last_error,
             "last_error_code": result.last_error_code,
             "last_error_time": _local(result.last_error_time),
+            # To find out which meter a log message is about.
+            "name_in_log": self.coordinator.log_name(self._zaehlpunkt),
         }
 
 

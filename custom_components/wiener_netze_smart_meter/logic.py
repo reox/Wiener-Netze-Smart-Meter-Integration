@@ -66,8 +66,12 @@ class MeterCounter:
 
 
 def mask_zaehlpunkt(zaehlpunkt: str) -> str:
-    """Shorten a Zaehlpunkt for log messages, which users post publicly."""
-    return f"***{zaehlpunkt[-4:]}"
+    """Shorten a Zaehlpunkt for log messages, which users post publicly.
+
+    It consists of the country (2 characters), the grid operator (6), the postcode
+    (5), and the number of the metering point (20).
+    """
+    return f"{zaehlpunkt[:8]}...{zaehlpunkt[-1:]}"
 
 
 def parse_api_time(value: str) -> datetime:

@@ -159,6 +159,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         self._registers_seen: dict[str, set[tuple[str, Direction]]] = {}
         # Zaehlpunkt -> anonymous description for the diagnostics download.
         self.meter_info: dict[str, dict] = {}
+        self._log_names: dict[str, str] = {}
         self._reported_registers: set[tuple[str, str, str | None, str | None]] = (
             set()
         )
@@ -194,6 +195,16 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         now = dt_util.now()
         self.update_interval = next_fetch_time(now, first, hours) - now
 
+    def log_name(self, zaehlpunkt: str) -> str:
+        """Name of a meter in log messages, which must not contain its number."""
+        if zaehlpunkt not in self._log_names:
+            masked = mask_zaehlpunkt(zaehlpunkt)
+            same = [z for z in self._log_names if mask_zaehlpunkt(z) == masked]
+            self._log_names[zaehlpunkt] = (
+                f"{masked} ({len(same) + 1})" if same else masked
+            )
+        return self._log_names[zaehlpunkt]
+
     def _record_datapoint(self, zaehlpunkt: str, end: datetime | None) -> None:
         previous = self.last_datapoint.get(zaehlpunkt)
         if end is not None and (previous is None or end > previous):
@@ -226,7 +237,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     register["obis_code"],
                     register["unit"],
                     wertetyp,
-                    mask_zaehlpunkt(zaehlpunkt),
+                    self.log_name(zaehlpunkt),
                 )
 
         registers = split_registers(data, wertetyp)
@@ -327,7 +338,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 if result.failure is None:
                     _LOGGER.warning(
                         "Could not fetch the data of %s: %s",
-                        mask_zaehlpunkt(zaehlpunkt),
+                        self.log_name(zaehlpunkt),
                         error,
                     )
                 self._record_failure(error, [zaehlpunkt])
@@ -351,6 +362,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             if not zaehlpunkt or zaehlpunkt in meters:
                 continue
             meters.append(zaehlpunkt)
+            # Number similar meters in the order of the list.
+            self.log_name(zaehlpunkt)
             installation = anlage.get("anlage") or {}
             self.meter_info.setdefault(zaehlpunkt, {}).update(
                 energy_type=installation.get("sparte"),
@@ -404,7 +417,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             # Not essential, so do not hold up the statistics.
             _LOGGER.warning(
                 "Could not fetch the meter reading for %s: %s",
-                mask_zaehlpunkt(zaehlpunkt),
+                self.log_name(zaehlpunkt),
                 err,
             )
             return
@@ -559,7 +572,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     "Corrected %d hours of %s for %s",
                     len(revised),
                     direction,
-                    mask_zaehlpunkt(zaehlpunkt),
+                    self.log_name(zaehlpunkt),
                 )
             if with_cost and direction is Direction.CONSUMPTION and energy:
                 await self._import_cost(zaehlpunkt, energy, revised)
@@ -579,7 +592,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                 self._cost_metadata(zaehlpunkt), costs, recalculated=revised
             )
         except Exception:  # noqa: BLE001
-            _LOGGER.exception("Cost import failed for %s", mask_zaehlpunkt(zaehlpunkt))
+            _LOGGER.exception("Cost import failed for %s", self.log_name(zaehlpunkt))
 
     async def _calculate_cost(
         self, zaehlpunkt: str, energy: list[tuple[datetime, float]]
@@ -591,7 +604,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         costs = hourly_cost(energy, price_map)
         _LOGGER.debug(
             "cost %s: energy_hours=%d price_hours=%d priced=%d entity=%s",
-            mask_zaehlpunkt(zaehlpunkt),
+            self.log_name(zaehlpunkt),
             len(energy),
             len(price_map),
             len(costs),
@@ -627,7 +640,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     " Values may be missing or estimated; they are updated if the"
                     " API provides better ones within %d days",
                     direction,
-                    mask_zaehlpunkt(zaehlpunkt),
+                    self.log_name(zaehlpunkt),
                     dt_util.as_local(day).date(),
                     RECHECK_DAYS,
                 )
@@ -702,7 +715,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         imported = False
         errors: list[str] = []
         for index, zaehlpunkt in enumerate(meters):
-            name = mask_zaehlpunkt(zaehlpunkt)
+            name = self.log_name(zaehlpunkt)
 
             def _on_progress(part: float, index: int = index) -> None:
                 self.import_progress = (index + part) / len(meters)
@@ -736,7 +749,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         on_progress: Callable[[float], None],
     ) -> bool:
         """Import one meter. Returns whether there was any data."""
-        _LOGGER.info("Importing older data of %s", mask_zaehlpunkt(zaehlpunkt))
+        _LOGGER.info("Importing older data of %s", self.log_name(zaehlpunkt))
         today = dt_util.now().date()
         # A single request tells where the data starts. Do not look for the end by
         # going back until there is no data, as there can be long gaps.
@@ -811,7 +824,7 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
             return await self._calculate_cost(zaehlpunkt, energy)
         except Exception:  # noqa: BLE001
             _LOGGER.exception(
-                "Could not calculate older costs for %s", mask_zaehlpunkt(zaehlpunkt)
+                "Could not calculate older costs for %s", self.log_name(zaehlpunkt)
             )
             return []
 

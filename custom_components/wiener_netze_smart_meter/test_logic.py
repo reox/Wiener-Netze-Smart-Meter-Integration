@@ -319,7 +319,9 @@ def test_latest_meter_counter():
 
 
 def test_mask_zaehlpunkt():
-    assert mask_zaehlpunkt("AT0000000000000000000000000001234") == "***1234"
+    # Country, operator, postcode, metering point
+    masked = mask_zaehlpunkt("AT" + "001000" + "99999" + "00000000000000001234")
+    assert masked == "AT001000...4"
 
 
 def test_latest_period_end():

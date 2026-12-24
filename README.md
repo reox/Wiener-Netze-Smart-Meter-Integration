@@ -240,9 +240,12 @@ The call returns when the import is done.
   new ones. While running, the integration still tries again at the next scheduled
   fetch, and the message disappears if they work again. If they are rejected while it
   loads, it stays stopped until you enter working ones or reload it.
-- The integration's log messages only contain the last four digits of the meter
-  number (`zaehlpunkt`). Statistic IDs, unique IDs and debug logs of other
-  components can still contain all of it, so check before posting them.
+- The integration's log messages name a meter like `AT001000...4`: only the grid
+  operator and the last digit of its number (`zaehlpunkt`). If that is the same for
+  several meters, `(2)` and so on is added. The `name_in_log` attribute of the
+  **Fetch status** sensor tells which meter it is. The names of devices and entities
+  contain the last six digits, and statistic IDs, unique IDs and debug logs of other
+  components can contain the whole number, so check before posting them.
 - The official API has no live values. The data of a day is usually published 2-3
   hours after the following midnight, but it can take longer.
 - Home Assistant long-term statistics are bucketed **hourly**, so sub-hour
