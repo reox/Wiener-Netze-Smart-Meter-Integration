@@ -56,17 +56,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             von = call.data.get(ATTR_START_DATE, earliest)
             if not earliest <= von < dt_util.now().date():
                 raise ServiceValidationError(
-                    f"The start date must be in the past, but not before {earliest}"
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_start_date",
+                    translation_placeholders={"earliest": str(earliest)},
                 )
             coordinators = list(hass.data[DOMAIN].values())
             if any(coord.import_running for coord in coordinators):
-                raise ServiceValidationError("Older data is already being imported")
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="import_running"
+                )
             for coord in coordinators:
                 task = coord.async_start_import(von)
                 await asyncio.wait({task})
                 if task.cancelled() or not task.result():
                     raise HomeAssistantError(
-                        "The import did not finish, see the log for details"
+                        translation_domain=DOMAIN, translation_key="import_failed"
                     )
 
         hass.services.async_register(

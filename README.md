@@ -117,6 +117,9 @@ that.
 
 ## What you get
 
+The dialogs and sensor names are available in English and German, depending on the
+language of Home Assistant. The names below are the English ones.
+
 - A **Latest daily energy** sensor per meter (`zaehlpunkt`) holding the most
   recent available daily consumption value (kWh). This is informational — see
   the `reading_date` attribute for the day it belongs to.

@@ -71,12 +71,14 @@ def _local(time: datetime | None) -> datetime | None:
 
 class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity):
     _attr_has_entity_name = True
+    # Also the key of the name in the translations.
     _unique_id_suffix: str
 
     def __init__(self, coordinator: WNSmartMeterCoordinator, zaehlpunkt: str) -> None:
         super().__init__(coordinator)
         self._zaehlpunkt = zaehlpunkt
         self._attr_unique_id = f"{zaehlpunkt}_{self._unique_id_suffix}"
+        self._attr_translation_key = self._unique_id_suffix
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, zaehlpunkt)},
             name=f"Smart meter {zaehlpunkt[-6:]}",
@@ -87,8 +89,8 @@ class SmartMeterSensor(CoordinatorEntity[WNSmartMeterCoordinator], SensorEntity)
 class DirectionSensor(SmartMeterSensor):
     """A sensor that exists for consumption and for feed-in."""
 
-    # Direction -> (name, unique ID suffix)
-    _variants: dict[Direction, tuple[str, str]]
+    # Direction -> unique ID suffix
+    _variants: dict[Direction, str]
 
     def __init__(
         self,
@@ -97,7 +99,7 @@ class DirectionSensor(SmartMeterSensor):
         direction: Direction,
     ) -> None:
         self._direction = direction
-        self._attr_name, self._unique_id_suffix = self._variants[direction]
+        self._unique_id_suffix = self._variants[direction]
         super().__init__(coordinator, zaehlpunkt)
 
     @property
@@ -115,8 +117,8 @@ class DailyEnergySensor(DirectionSensor):
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _variants = {
-        Direction.CONSUMPTION: ("Latest daily energy", "daily_energy"),
-        Direction.FEED_IN: ("Latest daily feed-in", "daily_feed_in"),
+        Direction.CONSUMPTION: "daily_energy",
+        Direction.FEED_IN: "daily_feed_in",
     }
 
     @property
@@ -141,8 +143,8 @@ class MeterReadingSensor(DirectionSensor):
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_suggested_display_precision = 3
     _variants = {
-        Direction.CONSUMPTION: ("Meter reading", "meter_reading"),
-        Direction.FEED_IN: ("Meter reading feed-in", "meter_reading_feed_in"),
+        Direction.CONSUMPTION: "meter_reading",
+        Direction.FEED_IN: "meter_reading_feed_in",
     }
 
     @property
@@ -168,8 +170,8 @@ class DailyPeakSensor(DirectionSensor):
     _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
     _attr_suggested_display_precision = 2
     _variants = {
-        Direction.CONSUMPTION: ("Latest daily peak power", "daily_peak_power"),
-        Direction.FEED_IN: ("Latest daily peak feed-in", "daily_peak_feed_in"),
+        Direction.CONSUMPTION: "daily_peak_power",
+        Direction.FEED_IN: "daily_peak_feed_in",
     }
 
     @property
@@ -198,8 +200,6 @@ class DiagnosticSensor(SmartMeterSensor):
 
 
 class FetchStatusSensor(DiagnosticSensor):
-    # The name and the names of the states are in the translations.
-    _attr_translation_key = "fetch_status"
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = [status.value for status in FetchStatus]
     _attr_icon = "mdi:cloud-sync-outline"
@@ -224,7 +224,6 @@ class FetchStatusSensor(DiagnosticSensor):
 
 class LastFetchAttemptSensor(DiagnosticSensor):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_name = "Last fetch attempt"
     _unique_id_suffix = "last_fetch_attempt"
 
     @property
@@ -234,7 +233,6 @@ class LastFetchAttemptSensor(DiagnosticSensor):
 
 class LastDatapointSensor(DiagnosticSensor):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_name = "Last datapoint"
     _unique_id_suffix = "last_datapoint"
 
     @property

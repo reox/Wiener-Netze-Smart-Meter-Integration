@@ -1,0 +1,185 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mit Wiener Netze verbinden",
+        "description": "Die Zugangsdaten werden geprüft, bevor es weitergeht.",
+        "data": {
+          "client_id": "Client-ID",
+          "client_secret": "Client-Secret",
+          "api_key": "API-Schlüssel"
+        },
+        "data_description": {
+          "client_id": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "client_secret": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "api_key": "Zu finden in den Details deiner [Anwendung im API-Portal]({api_key_url})."
+        }
+      },
+      "history": {
+        "title": "Verbindung erfolgreich",
+        "description": "Gefundene Zähler: {meters}\n\nErster Tag mit Daten: {first_day}",
+        "data": {
+          "import_history": "Ältere Daten importieren",
+          "import_from": "Daten importieren ab"
+        },
+        "data_description": {
+          "import_history": "Läuft nach der Einrichtung im Hintergrund und dauert höchstens ein paar Minuten. Die letzten 30 Tage werden immer importiert.",
+          "import_from": "Der erste Tag, der importiert wird. Wiener Netze stellt anscheinend höchstens drei Jahre bereit."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Anmeldung fehlgeschlagen",
+        "description": "Wiener Netze hat deine Zugangsdaten abgelehnt. Das Problem kann auch dort liegen. Prüfe daher zuerst, ob du dich im [Smart-Meter-Business-Portal]({credentials_url}) und im [API-Portal]({api_key_url}) anmelden kannst und ob deine Zugangsdaten dort noch dieselben sind.\n\nWenn sich nichts geändert hat, schließe diesen Dialog und lade die Integration später neu. Andernfalls gib unten die neuen Zugangsdaten ein. Deine Statistiken und Einstellungen bleiben erhalten.",
+        "data": {
+          "client_id": "Client-ID",
+          "client_secret": "Client-Secret",
+          "api_key": "API-Schlüssel"
+        },
+        "data_description": {
+          "client_id": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "client_secret": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "api_key": "Zu finden in den Details deiner [Anwendung im API-Portal]({api_key_url})."
+        }
+      },
+      "reconfigure": {
+        "title": "Zugangsdaten ändern",
+        "description": "Deine Statistiken und Einstellungen bleiben erhalten.",
+        "data": {
+          "client_id": "Client-ID",
+          "client_secret": "Client-Secret",
+          "api_key": "API-Schlüssel"
+        },
+        "data_description": {
+          "client_id": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "client_secret": "Zu finden in den [Einstellungen des Smart-Meter-Business-Portals]({credentials_url}).",
+          "api_key": "Zu finden in den Details deiner [Anwendung im API-Portal]({api_key_url})."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Anmeldung fehlgeschlagen. Prüfe deine Zugangsdaten.",
+      "cannot_connect": "Keine Verbindung zur API von Wiener Netze.",
+      "not_in_past": "Wähle einen Tag in der Vergangenheit.",
+      "no_meters": "Die Zugangsdaten funktionieren, aber es wurden keine Zähler gefunden. Prüfe, ob deine Anwendung mit deinem Benutzer im Smart-Meter-Portal verknüpft ist.",
+      "too_early": "So weit zurück sind keine Daten verfügbar. Wähle {earliest} oder später.",
+      "rate_limited": "Wiener Netze lehnt Anfragen ab, weil es zu viele waren. Versuche es später noch einmal.",
+      "api_error": "Die API von Wiener Netze hat einen Fehler gemeldet. Details stehen im Protokoll."
+    },
+    "abort": {
+      "already_configured": "Dieses Konto ist bereits eingerichtet.",
+      "reauth_successful": "Die Zugangsdaten funktionieren und wurden gespeichert.",
+      "reconfigure_successful": "Die Zugangsdaten funktionieren und wurden gespeichert."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Wiener Netze Smart Meter",
+        "menu_options": {
+          "settings": "Abrufzeiten und Kosten",
+          "import_history": "Ältere Daten importieren"
+        }
+      },
+      "settings": {
+        "title": "Abrufzeiten und Kosten",
+        "description": "Beim Speichern wird die Integration neu geladen und ruft sofort einmal Daten ab.",
+        "data": {
+          "update_interval_hours": "Abrufintervall",
+          "first_fetch_time": "Erster Abruf des Tages",
+          "price_entity_id": "Preis-Sensor"
+        },
+        "data_description": {
+          "update_interval_hours": "Stunden zwischen den Abrufen, solange Daten fehlen. Sobald die Daten von gestern vollständig sind, folgt der nächste Abruf erst am nächsten Tag.",
+          "first_fetch_time": "Ortszeit, zu der der tägliche Ablauf beginnt, z. B. 02:40. Neue Daten erscheinen meist 2–3 Stunden nach Mitternacht. Leer lassen, um das Intervall stattdessen ab dem letzten Abruf zu zählen.",
+          "price_entity_id": "Optionaler Sensor mit dem Gesamtpreis pro kWh (z. B. der Gesamtpreis-Sensor von EPEX Spot). Damit werden stündliche Kostenstatistiken berechnet, die im Energie-Dashboard verwendet werden können. Leer lassen, um dies zu deaktivieren."
+        }
+      },
+      "import_history": {
+        "title": "Ältere Daten importieren",
+        "description": "Importiert alle Stundenwerte ab dem gewählten Tag noch einmal, samt Kosten, falls ein Preis-Sensor eingestellt ist. Das füllt auch Lücken und korrigiert die Summen.",
+        "data": {
+          "import_from": "Daten importieren ab",
+          "delete_existing": "Vorhandene Statistiken löschen"
+        },
+        "data_description": {
+          "import_from": "Der erste Tag, der importiert wird. Wiener Netze stellt anscheinend höchstens drei Jahre bereit. Gibt es so weit zurück keine Daten, wird alles Verfügbare importiert.",
+          "delete_existing": "Beginnt von vorne: Löscht alle Energie-, Einspeise-, Leistungs- und Kostenstatistiken deiner Zähler, sobald die neuen Daten heruntergeladen sind. Alles, was älter als die neuen Daten ist, geht endgültig verloren, ebenso Kosten, für die der Preis-Sensor keine Preise mehr hat. Nicht nötig, um nur Lücken zu füllen."
+        }
+      }
+    },
+    "progress": {
+      "import_history": "Ältere Daten werden importiert. Du kannst diesen Dialog schließen, der Import läuft im Hintergrund weiter."
+    },
+    "error": {
+      "not_in_past": "Wähle einen Tag in der Vergangenheit.",
+      "too_early": "So weit zurück sind keine Daten verfügbar. Wähle {earliest} oder später."
+    },
+    "abort": {
+      "import_finished": "Die älteren Daten wurden importiert.",
+      "import_failed": "Der Import wurde nicht abgeschlossen. Details stehen in den Benachrichtigungen und im Protokoll.",
+      "not_loaded": "Die Integration ist nicht geladen. Prüfe zuerst ihren Status."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "daily_energy": {
+        "name": "Letzter Tagesverbrauch"
+      },
+      "daily_feed_in": {
+        "name": "Letzte Tageseinspeisung"
+      },
+      "daily_peak_power": {
+        "name": "Letzte Tageshöchstleistung"
+      },
+      "daily_peak_feed_in": {
+        "name": "Letzte Tageshöchsteinspeisung"
+      },
+      "meter_reading": {
+        "name": "Zählerstand"
+      },
+      "meter_reading_feed_in": {
+        "name": "Zählerstand Einspeisung"
+      },
+      "last_datapoint": {
+        "name": "Letzter Messwert"
+      },
+      "last_fetch_attempt": {
+        "name": "Letzter Abrufversuch"
+      },
+      "fetch_status": {
+        "name": "Abrufstatus",
+        "state": {
+          "up_to_date": "Aktuell",
+          "waiting_for_data": "Wartet auf Daten",
+          "credentials_rejected": "Zugangsdaten abgelehnt",
+          "rate_limited": "Zu viele Anfragen",
+          "api_error": "API-Fehler",
+          "no_connection": "Keine Verbindung"
+        }
+      }
+    }
+  },
+  "services": {
+    "import_all_history": {
+      "name": "Ältere Daten importieren",
+      "description": "Importiert alle Stundenwerte ab dem Startdatum noch einmal, für alle Zähler, und berechnet die Energiestatistiken (und Kosten) ab dort neu. Ältere Statistiken bleiben erhalten. Das kann eine Weile dauern und erfordert viele API-Anfragen.",
+      "fields": {
+        "start_date": {
+          "name": "Startdatum",
+          "description": "Der erste Tag, der importiert wird, höchstens drei Jahre zurück. Das ist auch die Voreinstellung."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_start_date": {
+      "message": "Das Startdatum muss in der Vergangenheit liegen, aber nicht vor {earliest}"
+    },
+    "import_running": {
+      "message": "Ältere Daten werden bereits importiert"
+    },
+    "import_failed": {
+      "message": "Der Import wurde nicht abgeschlossen, Details stehen im Protokoll"
+    }
+  }
+}

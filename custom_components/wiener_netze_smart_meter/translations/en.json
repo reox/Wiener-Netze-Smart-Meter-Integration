@@ -122,6 +122,30 @@
   },
   "entity": {
     "sensor": {
+      "daily_energy": {
+        "name": "Latest daily energy"
+      },
+      "daily_feed_in": {
+        "name": "Latest daily feed-in"
+      },
+      "daily_peak_power": {
+        "name": "Latest daily peak power"
+      },
+      "daily_peak_feed_in": {
+        "name": "Latest daily peak feed-in"
+      },
+      "meter_reading": {
+        "name": "Meter reading"
+      },
+      "meter_reading_feed_in": {
+        "name": "Meter reading feed-in"
+      },
+      "last_datapoint": {
+        "name": "Last datapoint"
+      },
+      "last_fetch_attempt": {
+        "name": "Last fetch attempt"
+      },
       "fetch_status": {
         "name": "Fetch status",
         "state": {
@@ -133,6 +157,29 @@
           "no_connection": "No connection"
         }
       }
+    }
+  },
+  "services": {
+    "import_all_history": {
+      "name": "Import older data",
+      "description": "Import all hourly values since the start date again, for all meters, and rebuild the energy (and cost) statistics from there on. Older statistics are kept. This can take a while and makes many API requests.",
+      "fields": {
+        "start_date": {
+          "name": "Start date",
+          "description": "The first day to import, at most three years ago, which is also the default."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_start_date": {
+      "message": "The start date must be in the past, but not before {earliest}"
+    },
+    "import_running": {
+      "message": "Older data is already being imported"
+    },
+    "import_failed": {
+      "message": "The import did not finish, see the log for details"
     }
   }
 }
