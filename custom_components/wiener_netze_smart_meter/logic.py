@@ -32,6 +32,7 @@ class Direction(StrEnum):
 
 class FetchStatus(StrEnum):
     UP_TO_DATE = "up_to_date"
+    PARTIAL_DATA = "partial_data"
     WAITING_FOR_DATA = "waiting_for_data"
     CREDENTIALS_REJECTED = "credentials_rejected"
     RATE_LIMITED = "rate_limited"

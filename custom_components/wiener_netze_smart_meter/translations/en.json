@@ -150,6 +150,7 @@
         "name": "Fetch status",
         "state": {
           "up_to_date": "Up to date",
+          "partial_data": "Partial data",
           "waiting_for_data": "Waiting for data",
           "credentials_rejected": "Credentials rejected",
           "rate_limited": "Rate limited",

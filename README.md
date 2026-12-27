@@ -153,7 +153,8 @@ Add the hourly statistic on the Energy dashboard under
 
 | State | Meaning |
 |---|---|
-| Up to date (`up_to_date`) | The data of yesterday has arrived |
+| Up to date (`up_to_date`) | All data of yesterday has arrived |
+| Partial data (`partial_data`) | Some data of yesterday has arrived, but not all of it yet |
 | Waiting for data (`waiting_for_data`) | The API works, but has no data of yesterday yet |
 | Credentials rejected (`credentials_rejected`) | The login or the API key was refused |
 | Rate limited (`rate_limited`) | Too many requests |
@@ -224,8 +225,9 @@ Once the data of yesterday is complete for all meters, the integration pauses un
 the next day: until the first fetch time, or without one, until the first interval
 that ends after midnight. If the data is complete at 08:40 in the example, the next
 fetch is at 02:40 on the next day. Complete means that the daily value, the meter
-reading and every quarter-hour of yesterday are there. If a meter never gets there,
-e.g. because it is no longer in use, there is no pause.
+reading and every quarter-hour of yesterday are there. They can arrive hours apart;
+until then, the [fetch status](#fetch-status) is **Partial data**. If a meter never
+gets there, e.g. because it is no longer in use, there is no pause.
 
 The integration also fetches once whenever it is loaded, i.e. after a Home
 Assistant restart and after saving the options. Each fetch makes several API

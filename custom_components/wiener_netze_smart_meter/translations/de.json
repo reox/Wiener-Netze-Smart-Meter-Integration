@@ -150,6 +150,7 @@
         "name": "Abrufstatus",
         "state": {
           "up_to_date": "Aktuell",
+          "partial_data": "Unvollständige Daten",
           "waiting_for_data": "Wartet auf Daten",
           "credentials_rejected": "Zugangsdaten abgelehnt",
           "rate_limited": "Zu viele Anfragen",

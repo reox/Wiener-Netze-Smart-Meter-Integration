@@ -112,6 +112,8 @@ class FetchResult:
     # Why the latest fetch failed, or None if it did not.
     failure: FetchStatus | None = None
     last_success: datetime | None = None
+    # Whether the latest successful fetch had everything of the day before.
+    complete: bool = False
     # The latest error, kept after recovering.
     last_error: str | None = None
     last_error_code: int | None = None
@@ -326,10 +328,17 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
         result = self.fetch_results[zaehlpunkt]
         if result.failure is not None or result.last_success is None:
             return result.failure
-        midnight = dt_util.start_of_local_day(dt_util.as_local(result.last_success))
-        newest = self.last_datapoint.get(zaehlpunkt)
-        if newest is not None and newest >= midnight:
+        if result.complete:
             return FetchStatus.UP_TO_DATE
+        # The API publishes the values of a day one after the other.
+        midnight = dt_util.start_of_local_day(dt_util.as_local(result.last_success))
+        newest = [
+            counter.as_of for counter in self.meter_counters.get(zaehlpunkt, {}).values()
+        ]
+        if zaehlpunkt in self.last_datapoint:
+            newest.append(self.last_datapoint[zaehlpunkt])
+        if any(end >= midnight for end in newest):
+            return FetchStatus.PARTIAL_DATA
         return FetchStatus.WAITING_FOR_DATA
 
     async def _call_api[*Ts, T](self, call: Callable[[*Ts], T], *args: *Ts) -> T:
@@ -360,7 +369,8 @@ class WNSmartMeterCoordinator(DataUpdateCoordinator[DailyReadings]):
                     registers = await self._import_statistics(
                         zaehlpunkt, list(readings)
                     )
-                complete &= self._is_complete(zaehlpunkt, readings, registers)
+                result.complete = self._is_complete(zaehlpunkt, readings, registers)
+                complete &= result.complete
             except Exception as err:
                 if _affects_all_meters(err):
                     raise
